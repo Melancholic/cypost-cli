@@ -1,0 +1,20 @@
+#!/bin/sh
+# Enforces Conventional Commits on the first line of the message, e.g. "fix: fixed label download".
+first=$(grep -v '^#' "$1" | head -n 1)
+
+# Messages git writes itself are fine.
+case "$first" in
+  "Merge "*|"Revert \""*|"fixup! "*|"squash! "*|"amend! "*) exit 0 ;;
+esac
+
+types='feat|fix|docs|refactor|test|perf|build|ci|chore|style|revert'
+if ! printf '%s\n' "$first" | grep -Eq "^($types)(\([a-z0-9._-]+\))?!?: [^ ].*[^.]$"; then
+  echo "commit-msg: the first line must look like '<type>[(scope)][!]: <summary>', e.g. 'fix: fixed label download'" >&2
+  echo "  types: $(echo "$types" | sed 's/|/, /g'); no full stop at the end" >&2
+  echo "  got:   $first" >&2
+  exit 1
+fi
+if [ "${#first}" -gt 72 ]; then
+  echo "commit-msg: the first line is ${#first} characters, the limit is 72" >&2
+  exit 1
+fi

@@ -1,0 +1,165 @@
+# Releases cypost. Normally started with the "Run workflow" button (Actions → release) on main: the commits since
+# the last release decide the version (scripts/next-version), and this tests, tags, publishes the GitHub release
+# with the binaries and the OpenAPI spec and pushes the Docker image to GHCR. Pushing a vX.Y.Z tag by hand runs the same steps.
+# Only repository admins may release: every run checks who started it.
+name: release
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - name: Started by an admin
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WHO: ${{ github.triggering_actor }}
+        run: |
+          perm=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$WHO/permission" -q .permission)
+          if [ "$perm" != admin ]; then
+            echo "::error::only repository admins may release; $WHO has $perm"; exit 1
+          fi
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the whole history and tags
+      - id: version
+        name: Version from the commits
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            if [ "$GITHUB_REF" != refs/heads/main ]; then
+              echo "::error::run the release on main, not $GITHUB_REF_NAME"; exit 1
+            fi
+            tag=$(scripts/next-version -v)
+          else
+            tag=$GITHUB_REF_NAME
+            if ! printf '%s\n' "$tag" | grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$'; then
+              echo "::error::tag $tag is not a version like v1.2.3 or v1.2.3-rc.1"; exit 1
+            fi
+            if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+              echo "::error::tag $tag does not point to a commit on main"; exit 1
+            fi
+            want=$(scripts/next-version -v --exclude "$tag" "$GITHUB_SHA")
+            # A pre-release (v1.3.0-rc.1) must be on its way to the expected version.
+            if [ "${tag%%-*}" != "$want" ]; then
+              echo "::error::the commits since the last release call for $want, but the tag is $tag"; exit 1
+            fi
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "### Releasing \`$tag\`" >> "$GITHUB_STEP_SUMMARY"
+
+  test:
+    needs: prepare
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    needs: [prepare, test]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.prepare.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build
+        run: |
+          mkdir -p out
+          for t in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
+            os=${t%/*}; arch=${t#*/}; ext=; [ "$os" = windows ] && ext=.exe
+            CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath \
+              -ldflags "-s -w -X main.version=$TAG" -o "out/cypost-$os-$arch$ext" .
+          done
+          # The committed spec matches the code (CI checks go generate); only its version is "dev".
+          jq --arg v "$TAG" '.info.version = $v' docs/openapi.json > out/cypost-openapi.json
+          cd out && sha256sum * > SHA256SUMS
+      - name: Tag and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # A release made with "Draft a new release" exists already: keep its notes and add the files.
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" out/* --clobber
+          else
+            pre=; case "$TAG" in *-*) pre=--prerelease ;; esac
+            # Creates the tag on the tested commit when it doesn't exist yet.
+            gh release create "$TAG" out/* --target "$GITHUB_SHA" --title "$TAG" --generate-notes $pre
+          fi
+
+  # Only after the release exists, so an image never appears for a version that failed to publish.
+  docker:
+    needs: [prepare, release]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          # v1.2.3 -> 1.2.3, 1.2, 1 and latest; a pre-release (v1.2.3-rc.1) gets only its own tag.
+          tags: |
+            type=semver,pattern={{version}},value=${{ needs.prepare.outputs.tag }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ needs.prepare.outputs.tag }}
+            type=semver,pattern={{major}},value=${{ needs.prepare.outputs.tag }}
+          flavor: latest=auto
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: cli
+          platforms: linux/amd64,linux/arm64
+          push: true
+          build-args: VERSION=${{ needs.prepare.outputs.tag }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      # The same image started as "cypost server", in its own package so that both have a meaningful latest.
+      - id: meta-server
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/cypost-server
+          tags: |
+            type=semver,pattern={{version}},value=${{ needs.prepare.outputs.tag }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ needs.prepare.outputs.tag }}
+            type=semver,pattern={{major}},value=${{ needs.prepare.outputs.tag }}
+          flavor: latest=auto
+          labels: |
+            org.opencontainers.image.title=cypost-server
+            org.opencontainers.image.description=HTTP API of cypost: register Cyprus Post shipments
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: server
+          platforms: linux/amd64,linux/arm64
+          push: true
+          build-args: VERSION=${{ needs.prepare.outputs.tag }}
+          tags: ${{ steps.meta-server.outputs.tags }}
+          labels: ${{ steps.meta-server.outputs.labels }}
+          cache-from: type=gha

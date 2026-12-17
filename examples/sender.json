@@ -1,0 +1,10 @@
+{
+  "first_name": "Test",
+  "last_name": "Sender",
+  "email": "sender@example.com",
+  "phone": "+35799000000",
+  "country": "CY",
+  "postal_code": "1010",
+  "street": "Ariadnis",
+  "number": "1"
+}

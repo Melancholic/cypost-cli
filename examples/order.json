@@ -1,0 +1,27 @@
+{
+  "reference": "order-1001",
+  "service": "letter",
+  "letter_size": "irregular",
+  "nature": "sale",
+  "gross_weight_g": 250,
+  "options": ["Recorded Delivery"],
+  "recipient": {
+    "first_name": "Anna",
+    "last_name": "Example",
+    "email": "anna@example.com",
+    "country": "DE",
+    "postal_code": "10115",
+    "city": "Berlin",
+    "street": "Musterstrasse 1"
+  },
+  "items": [
+    {
+      "description": "Plastic phone stand",
+      "hs_code": "392610",
+      "origin": "CY",
+      "quantity": 1,
+      "unit_value_eur": 15.5,
+      "unit_weight_g": 200
+    }
+  ]
+}

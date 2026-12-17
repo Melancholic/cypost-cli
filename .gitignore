@@ -1,0 +1,25 @@
+# Builds: binaries are published as GitHub Releases, not committed
+/cypost
+/cypost.exe
+/dist/
+*.test
+*.out
+
+# Never commit real shipment data: labels and installers
+*.pdf
+*.deb
+
+# Local cypost data (sender.json, journal), if CYPOST_HOME points inside the repo
+/.cypost/
+/created/
+
+# Editors and OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
+*:Zone.Identifier
+
+# Claude Code personal settings
+.claude/settings.local.json

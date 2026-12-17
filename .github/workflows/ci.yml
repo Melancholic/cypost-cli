@@ -1,0 +1,63 @@
+# Runs on every pull request to main and is a required check there. The release workflow reuses it.
+name: ci
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  # github.workflow is the caller's name when reused, so a release's tests never cancel or get cancelled by CI.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # The ruleset on main requires this job by its name: rename it there too if it changes.
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the whole history and tags, for the next version
+      - name: PR title is a Conventional Commit
+        # The title becomes the squashed commit on main, which decides the next version.
+        if: github.event_name == 'pull_request'
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          printf '%s' "$TITLE" > "$RUNNER_TEMP/title.txt"
+          .githooks/commit-msg "$RUNNER_TEMP/title.txt"
+      - name: Next version
+        run: |
+          next=$(scripts/next-version -v 2> "$RUNNER_TEMP/explain.txt")
+          { echo "### Next release: \`$next\`"; echo; echo '```'; cat "$RUNNER_TEMP/explain.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          cat "$RUNNER_TEMP/explain.txt"; echo "next release: $next"
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: gofmt
+        run: |
+          files=$(gofmt -l .)
+          if [ -n "$files" ]; then echo "::error::not formatted with gofmt:"; echo "$files"; exit 1; fi
+      - name: Generated files are up to date
+        # docs/openapi.json comes from the route table and the Go types.
+        run: |
+          go generate ./...
+          if [ -n "$(git status --porcelain)" ]; then
+            echo "::error::generated files are out of date: run go generate ./... and commit the result"
+            git status --porcelain; git --no-pager diff
+            exit 1
+          fi
+      - run: go vet ./...
+      # The runner has Google Chrome, so the end-to-end tests run against the stand-in form.
+      - run: go test -count=1 ./...
+      - name: Build for every release target
+        run: |
+          for t in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
+            CGO_ENABLED=0 GOOS=${t%/*} GOARCH=${t#*/} go build -o /dev/null .
+          done

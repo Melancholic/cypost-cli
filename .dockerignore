@@ -1,0 +1,6 @@
+.git
+*.pdf
+*.exe
+dist
+.github
+.githooks
