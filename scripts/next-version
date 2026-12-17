@@ -1,0 +1,56 @@
+#!/bin/sh
+# Prints the next version (vX.Y.Z) from the Conventional Commits since the last release tag.
+#   breaking change ("type!:" or a "BREAKING CHANGE:" footer) -> major (minor while at v0.x)
+#   feat -> minor;   anything else -> patch
+# Usage: scripts/next-version [-v] [--exclude TAG] [REF]   (-v explains on stderr; REF defaults to HEAD)
+# Exits 1 when there are no commits since the last release.
+set -eu
+
+verbose=; exclude=
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -v) verbose=1; shift ;;
+    --exclude) exclude=$2; shift 2 ;;
+    *) break ;;
+  esac
+done
+ref=${1:-HEAD}
+
+# The highest stable release tag that is an ancestor of REF; pre-releases (v1.2.0-rc.1) don't count as a base.
+last=$(git tag --merged "$ref" --list 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | grep -vxF "${exclude:-none}" | sort -V | tail -n 1 || true)
+if [ -n "$last" ]; then range="$last..$ref"; else last=v0.0.0; range=$ref; fi
+if [ "$(git rev-list --count "$range")" = 0 ]; then
+  echo "nothing to release: no commits since $last" >&2
+  exit 1
+fi
+
+major=0 feat=0 other=0
+# One record per commit: the full message, ended by a NUL byte (turned into a marker line).
+git log --format='%B%n@@END@@' "$range" > "${TMPDIR:-/tmp}/next-version.$$"
+trap 'rm -f "${TMPDIR:-/tmp}/next-version.$$"' EXIT
+first=1 subject=
+while IFS= read -r line || [ -n "$line" ]; do
+  if [ "$line" = "@@END@@" ]; then first=1; continue; fi
+  if [ $first = 1 ]; then
+    first=0 subject=$line
+    if printf '%s\n' "$line" | grep -Eq '^[a-z]+(\([^)]*\))?!:'; then major=$((major + 1)); kind=breaking
+    elif printf '%s\n' "$line" | grep -Eq '^feat(\([^)]*\))?:'; then feat=$((feat + 1)); kind=feat
+    else other=$((other + 1)); kind=other; fi
+    [ -n "$verbose" ] && printf '  %-8s %s\n' "$kind" "$line" >&2
+  elif printf '%s\n' "$line" | grep -Eq '^BREAKING[ -]CHANGE:'; then
+    major=$((major + 1))
+    [ -n "$verbose" ] && printf '  %-8s %s (footer)\n' breaking "$subject" >&2
+  fi
+done < "${TMPDIR:-/tmp}/next-version.$$"
+
+IFS=. read -r x y z <<EOF2
+${last#v}
+EOF2
+if [ $major -gt 0 ]; then
+  if [ "$x" = 0 ]; then y=$((y + 1)) z=0; bump=minor; why="breaking change while at v0.x"
+  else x=$((x + 1)) y=0 z=0; bump=major; why="breaking change"; fi
+elif [ $feat -gt 0 ]; then y=$((y + 1)) z=0; bump=minor; why="new feature"
+else z=$((z + 1)); bump=patch; why="fixes and other changes only"; fi
+
+[ -n "$verbose" ] && printf 'since %s: %s breaking, %s feat, %s other -> %s (%s)\n' "$last" "$major" "$feat" "$other" "$bump" "$why" >&2
+echo "v$x.$y.$z"
