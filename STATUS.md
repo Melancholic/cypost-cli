@@ -1,16 +1,14 @@
 # Status
 
 Handoff notes for the next session: what works, what is only partly verified, and what is still open.
-Read this at the start of a session and update it before you finish. Last updated: 2026-12-17.
+Read this at the start of a session and update it before you finish. Last updated: 2026-12-18.
 
 ## State of the repo
 
 - GitHub: `Melancholic/cypost-cli`, public. Only the initial commit is on `origin/main` (`LICENSE` + a header-only
   `README.md`).
-- All the work is committed on the local branch `initial-version`, 12 commits ahead of `main`, **not pushed**.
-  Uncommitted on top of it: the server Docker image (`Dockerfile` target `server`, the `cypost-server` push in
-  `release.yml`, README "The server image") and the notes on required reviews in `CLAUDE.md` and this file.
-  Proposed commit: `build(docker): publish a server image to ghcr`.
+- All the work is committed on the local branch `initial-version`, 14 commits ahead of `main`, **not pushed**.
+  Nothing uncommitted. Next: push it and open a PR into `main`.
 - The remote uses HTTPS with a repo-local credential helper (`gh auth git-credential`); the SSH key is not on the account.
 - `dist/` holds old local Linux and Windows builds plus a stray Chrome `.deb` (151 MB). It is git-ignored and can
   be deleted: releases are built by the release workflow (see CLAUDE.md, "Versions and releases").
@@ -75,7 +73,7 @@ Read this at the start of a session and update it before you finish. Last update
 
 ## Open decisions and next steps
 
-- Next: commit the server image changes, push `initial-version`, open the PR into `main` (its title decides the
+- Next: push `initial-version`, open the PR into `main` (its title decides the
   version: `feat` → minor), let CI run for the first time, merge with the admin bypass, then release when the user asks.
 - Server mode: the rate limit is global, not per client; jobs and the rate-limit window live in memory only. The
   `Bearer` scheme is matched case-sensitively (offered to relax it). The server image has no `HEALTHCHECK` (no curl
