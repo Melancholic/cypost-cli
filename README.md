@@ -23,6 +23,7 @@ turns an order into cypost's format. cypost does the rest.
 - [What you get back](#what-you-get-back)
 - [Exit codes: when to retry](#exit-codes-when-to-retry)
 - [Rules the post service enforces](#rules-the-post-office-enforces)
+- [HTTP server mode](#http-server-mode)
 - [Running in Docker](#running-in-docker)
 - [Development](#development)
 - [Disclaimer and limitation of liability](#disclaimer-and-limitation-of-liability)
@@ -87,9 +88,14 @@ turns an order into cypost's format. cypost does the rest.
 
 ## Installing
 
-Ready-made programs for Linux, macOS (Apple silicon) and Windows are attached to every
+Ready-made programs for Linux, macOS and Windows, each for Intel/AMD (`amd64`) and ARM (`arm64`), are attached to every
 [release](https://github.com/Melancholic/cypost-cli/releases), with a `SHA256SUMS` file to check them.
 `cypost version` prints which one you have. To build it yourself you only need Go: `go build -o cypost .`
+
+The programs are not code-signed. On macOS, Gatekeeper blocks a downloaded one ("cannot be opened because the developer
+cannot be verified"); after checking it against `SHA256SUMS`, allow it with
+`xattr -d com.apple.quarantine cypost-darwin-*`. On Windows, SmartScreen may warn the first time: choose
+**More info → Run anyway**.
 
 cypost needs **Chrome**, **Edge**, **Chromium** or `chrome-headless-shell` on the same computer. It finds them on its own.
 If it doesn't, set `CYPOST_BROWSER` to the path of the browser.
@@ -182,6 +188,7 @@ name with `-` for `_`, after `--sender-` or `--recipient-` for the people. For e
 | `cypost quote -f FILE` | fills in the real form and shows the price and the available options | yes, but creates nothing |
 | `cypost create -f FILE --accept-declarations` | creates the shipment and prints the tracking number | yes |
 | `cypost countries` | lists the country codes | no |
+| `cypost server --port 8080` | serves an HTTP API for `create` (also `cypost --server`), see [HTTP server mode](#http-server-mode) | yes, per request |
 
 Useful flags for `create`:
 
@@ -262,6 +269,104 @@ cypost checks most of these before opening the form, so you hear about them quic
   if the first six digits differ, cypost stops rather than declare something you didn't intend. Reword the description.
 - Payment is always at the post service counter. cypost never uses the online cart.
 
+## HTTP server mode
+
+`cypost server` (or `cypost --server`) runs a small HTTP API, for programs that would rather call a URL than run a process:
+
+```
+cypost server --host 127.0.0.1 --port 8080
+```
+
+| Flag | Default | |
+|---|---|---|
+| `--host` | `127.0.0.1` | address to listen on; `0.0.0.0` for all interfaces (needed in Docker) |
+| `--port` | `8080` | |
+| `--timeout` | `4m` | give up on one shipment after this long |
+
+It prints `{"listening": "http://127.0.0.1:8080", ...}` on standard output, and logs one line per request (method,
+path, status, duration; never the body) on standard error. On Ctrl+C or SIGTERM it stops taking requests and waits for
+the shipments being created to finish, because cutting one off after Create was pressed would leave its outcome unknown.
+
+### Endpoints
+
+| Method and path | What it does |
+|---|---|
+| `POST /v1/shipments` | creates the shipment and answers when it is done (can take a minute) |
+| `POST /v1/jobs` | queues the same work and answers at once with `202` and a job ID |
+| `GET /v1/jobs/{id}` | the job's status |
+| `GET /v1/jobs/{id}/result` | the job's result: exactly what `POST /v1/shipments` would have answered, or `202` while it runs |
+| `DELETE /v1/jobs/{id}` | forgets a finished job and its label now, instead of after `CYPOST_JOB_TTL` |
+| `GET /healthz` | `{"status":"ok"}`; needs no login |
+| `GET /openapi.json` | the OpenAPI 3.1 description of this API, for generating clients or loading into Swagger UI / Postman; needs no login |
+
+The request body is the shipment, JSON or Markdown, in the same format as a file (see
+[Describing a shipment](#describing-a-shipment)). It must have a `reference`. The sender comes from the body and
+from `sender.json` in the server's cypost folder, as on the command line. The options are query parameters:
+
+| Parameter | Same as |
+|---|---|
+| `accept_declarations=true` | `--accept-declarations`; **required**. By passing it the caller makes the declarations listed under [Commands](#commands) to Cyprus Post. Without it the answer is `400` with the declarations listed. |
+| `label_portrait=true` | `--label-portrait` |
+| `max_price=10` | `--max-price 10` |
+| `dry_run=true` | `--dry-run` |
+| `force=true` | `--force` |
+
+Any other parameter is refused, so a typo never goes unnoticed.
+
+The same OpenAPI description is attached to every release as `cypost-openapi.json`, so clients can be generated
+without a running server; the latest is always at
+`https://github.com/Melancholic/cypost-cli/releases/latest/download/cypost-openapi.json`.
+
+```
+curl -u shop:secret -H 'Content-Type: application/json' --data-binary @order.json \
+  'http://127.0.0.1:8080/v1/shipments?accept_declarations=true&label_portrait=true'
+```
+
+The answer is the same JSON as `cypost create` prints, plus the label PDF in `label_pdf_base64`
+(there is no `label_file`). Errors are the same JSON as on standard error, `exit_code` included.
+
+**Go by `exit_code`, not the HTTP status**, to decide whether to retry ([Exit codes](#exit-codes-when-to-retry)).
+The status follows it: 0 → `200`, 2 → `400`, 3 → `502`, 4 → `409`, 5 → `500`. In particular a `500` with
+`exit_code` 5 means the shipment may exist: do not retry it.
+
+If the connection drops during a synchronous call, the shipment is still created and recorded in the journal; a retry
+with the same `reference` then gets `409` with the shipment under `existing`, but without its label. The asynchronous
+form avoids this.
+
+### Jobs
+
+```
+$ curl -s -XPOST --data-binary @order.json 'http://127.0.0.1:8080/v1/jobs?accept_declarations=true'
+{
+  "id": "3f0c8a52-6b1e-4d2a-9a57-0c3c9b0e1f42",
+  "status": "queued",
+  "created_at": "2026-12-17T10:00:00Z",
+  "status_url": "/v1/jobs/3f0c8a52-6b1e-4d2a-9a57-0c3c9b0e1f42",
+  "result_url": "/v1/jobs/3f0c8a52-6b1e-4d2a-9a57-0c3c9b0e1f42/result"
+}
+```
+
+`status` goes from `queued` to `running` to `done` or `failed`; a finished job also has `exit_code`, `finished_at` and,
+if it failed, `error`. The input is checked before the job is queued, so mistakes come back at once with `400`.
+Jobs and their results live only in memory: they are lost when the server restarts, and dropped `CYPOST_JOB_TTL` after
+they finish. The journal is still on disk, so a restart never lets a reference be created twice.
+
+### Configuration
+
+All optional, from the environment:
+
+| Variable | Default | |
+|---|---|---|
+| `CYPOST_RATE_LIMIT` | `5/day` | create requests allowed in a sliding window, for the whole server: `N/day`, `N/hour`, `N/minute`, `N/<duration>` such as `10/12h`, or `off`. Requests refused with `400` don't count; `dry_run` ones do. Over the limit: `429` with `Retry-After` and `exit_code` 3. The count starts over when the server restarts. |
+| `CYPOST_SERVER_USER`, `CYPOST_SERVER_PASSWORD` | | require HTTP basic auth with these |
+| `CYPOST_SERVER_TOKEN` | | require `Authorization: Bearer <token>`. With both set, either one is accepted. |
+| `CYPOST_SERVER_WORKERS` | `1` | how many browsers may run at once; other requests wait their turn |
+| `CYPOST_JOB_TTL` | `24h` | how long a finished job's result is kept |
+
+Without a user or a token, anyone who can reach the port can create shipments, and the server warns about this when it
+listens on anything but localhost. Basic auth and tokens travel in clear text over plain HTTP: put the server behind a
+reverse proxy with HTTPS if it is reachable from other machines.
+
 ## Running in Docker
 
 Every release is also published as an image for `linux/amd64` and `linux/arm64`:
@@ -276,6 +381,13 @@ To build the image yourself: `docker build -t cypost .`
 The `/data` volume is the cypost folder: put `sender.json` in it (or include `sender` in the shipment), and keep it between
 runs so duplicates are still caught. Use `--label /data/label.pdf` to keep the label.
 
+To run the HTTP server in the container:
+
+```
+docker run -d -p 8080:8080 -v cypost-data:/data -e CYPOST_SERVER_TOKEN=change-me \
+  ghcr.io/melancholic/cypost-cli:1 server --host 0.0.0.0
+```
+
 The image turns off Chromium's own sandbox, which usually can't run inside a container. The browser only ever opens the ePost site.
 
 ## Development
@@ -285,14 +397,18 @@ go test ./...
 ```
 
 The tests drive a real browser against a stand-in copy of the form (`testdata/form.html`) and never contact the post service.
-They are skipped if no browser is found. There are no Go dependencies. The logic that fills in the form is in `internal/epost/fill.js`.
+They are skipped if no browser is found. Building needs Go 1.27.5 or later; there are no other Go dependencies.
+The logic that fills in the form is in `internal/epost/fill.js`.
+
+`docs/openapi.json` is generated from the server's route table and the Go types: after changing the API or a field,
+run `go generate ./...`. The tests fail while the file is out of date.
 
 How cypost is built, and why: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 Commit messages follow [Conventional Commits](https://www.conventionalcommits.org), e.g. `fix: fixed label download`.
 Run `git config core.hooksPath .githooks` once after cloning to have this checked on every commit.
 
-Every pull request runs the [CI workflow](.github/workflows/ci.yml) (formatting, vet, all tests), which must pass
+Every pull request runs the [CI workflow](.github/workflows/ci.yml) (formatting, generated files up to date, vet, all tests), which must pass
 before merging into `main`.
 
 The commits decide the version: `feat` → minor, a breaking change (`!` or `BREAKING CHANGE:`) → major, anything

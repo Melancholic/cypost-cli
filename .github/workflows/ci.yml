@@ -44,11 +44,20 @@ jobs:
         run: |
           files=$(gofmt -l .)
           if [ -n "$files" ]; then echo "::error::not formatted with gofmt:"; echo "$files"; exit 1; fi
+      - name: Generated files are up to date
+        # docs/openapi.json comes from the route table and the Go types.
+        run: |
+          go generate ./...
+          if [ -n "$(git status --porcelain)" ]; then
+            echo "::error::generated files are out of date: run go generate ./... and commit the result"
+            git status --porcelain; git --no-pager diff
+            exit 1
+          fi
       - run: go vet ./...
       # The runner has Google Chrome, so the end-to-end tests run against the stand-in form.
       - run: go test -count=1 ./...
       - name: Build for every release target
         run: |
-          for t in linux/amd64 linux/arm64 darwin/arm64 windows/amd64; do
+          for t in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
             CGO_ENABLED=0 GOOS=${t%/*} GOARCH=${t#*/} go build -o /dev/null .
           done

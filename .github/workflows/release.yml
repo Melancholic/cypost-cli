@@ -1,6 +1,6 @@
 # Releases cypost. Normally started with the "Run workflow" button (Actions → release) on main: the commits since
 # the last release decide the version (scripts/next-version), and this tests, tags, publishes the GitHub release
-# with the binaries and pushes the Docker image to GHCR. Pushing a vX.Y.Z tag by hand runs the same steps.
+# with the binaries and the OpenAPI spec and pushes the Docker image to GHCR. Pushing a vX.Y.Z tag by hand runs the same steps.
 # Only repository admins may release: every run checks who started it.
 name: release
 
@@ -80,11 +80,13 @@ jobs:
       - name: Build
         run: |
           mkdir -p out
-          for t in linux/amd64 linux/arm64 darwin/arm64 windows/amd64; do
+          for t in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
             os=${t%/*}; arch=${t#*/}; ext=; [ "$os" = windows ] && ext=.exe
             CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath \
               -ldflags "-s -w -X main.version=$TAG" -o "out/cypost-$os-$arch$ext" .
           done
+          # The committed spec matches the code (CI checks go generate); only its version is "dev".
+          jq --arg v "$TAG" '.info.version = $v' docs/openapi.json > out/cypost-openapi.json
           cd out && sha256sum * > SHA256SUMS
       - name: Tag and publish
         env:

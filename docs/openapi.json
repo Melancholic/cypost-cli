@@ -1,0 +1,1056 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "cypost",
+    "version": "dev",
+    "summary": "Register shipments with Cyprus Post through its public guest form.",
+    "description": "The HTTP API of `cypost server`. Every error body carries `exit_code`, the same as the command line: 2 bad input (fix it), 3 nothing created (safe to retry), 4 the reference was already used (do not retry), 5 the outcome is unknown (the shipment may exist: do NOT retry before checking). Decide on retries by `exit_code`, not by the HTTP status.",
+    "license": {
+      "name": "MIT",
+      "identifier": "MIT"
+    }
+  },
+  "security": [
+    {},
+    {
+      "basic": []
+    },
+    {
+      "bearer": []
+    }
+  ],
+  "paths": {
+    "/v1/shipments": {
+      "post": {
+        "operationId": "createSync",
+        "summary": "Create a shipment and wait for the result",
+        "description": "Fills in the ePost form in a headless browser, presses Create once and returns the tracking number and the label. Can take a minute. If the connection drops, the run still finishes and is recorded; a retry with the same reference then gets 409.",
+        "requestBody": {
+          "required": true,
+          "description": "The shipment, as JSON or in cypost's Markdown format (chosen by whether the body starts with `{`). Unknown fields are refused. At most 1 MiB.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Shipment"
+              }
+            },
+            "text/markdown": {
+              "schema": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "accept_declarations",
+            "in": "query",
+            "required": true,
+            "description": "Must be true. By passing it the caller makes these declarations to Cyprus Post: (1) I confirm the correctness of the information I have entered in the item shipment. (2) I have read the Dangerous and Prohibited Goods Leaflet, and the shipment contains none of these goods. <https://epost.cypruspost.gov.cy/Content/DangerousProhibitedGoods/upuFlyer2021En.pdf> (3) I have read and accept the Terms and Conditions of the service I will use. <https://epost.cypruspost.gov.cy/Content/TermsOfServicePdf/terms-en.pdf> Without it the answer is 400, listing the declarations.",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "label_portrait",
+            "in": "query",
+            "required": false,
+            "description": "Put the landscape label, still horizontal, at the top of a portrait A4 page (scaled to about 91%).",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "max_price",
+            "in": "query",
+            "required": false,
+            "description": "Do not create if the price in EUR is higher (exit code 3).",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "name": "dry_run",
+            "in": "query",
+            "required": false,
+            "description": "Do everything except pressing Create. Nothing is created or recorded, but it counts against the rate limit.",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "force",
+            "in": "query",
+            "required": false,
+            "description": "Create again although this reference was used before. Only once you have checked that the earlier shipment does not exist.",
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Created, or with dry_run=true checked without creating anything.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/CreateResult"
+                    },
+                    {
+                      "$ref": "#/components/schemas/DryRun"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad input; nothing was created (exit_code 2).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong credentials.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Message"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The reference was already used (exit_code 4).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "The rate limit (CYPOST_RATE_LIMIT) was reached; nothing was created.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before asking again.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RateLimited"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The shipment may exist: do NOT retry before checking (exit_code 5).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Nothing was created; safe to retry (exit_code 3).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/jobs": {
+      "post": {
+        "operationId": "createAsync",
+        "summary": "Queue a shipment and return at once",
+        "description": "Same as POST /v1/shipments, but in the background. The input is checked before queueing, so mistakes still come back at once with 400.",
+        "requestBody": {
+          "required": true,
+          "description": "The shipment, as JSON or in cypost's Markdown format (chosen by whether the body starts with `{`). Unknown fields are refused. At most 1 MiB.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Shipment"
+              }
+            },
+            "text/markdown": {
+              "schema": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "accept_declarations",
+            "in": "query",
+            "required": true,
+            "description": "Must be true. By passing it the caller makes these declarations to Cyprus Post: (1) I confirm the correctness of the information I have entered in the item shipment. (2) I have read the Dangerous and Prohibited Goods Leaflet, and the shipment contains none of these goods. <https://epost.cypruspost.gov.cy/Content/DangerousProhibitedGoods/upuFlyer2021En.pdf> (3) I have read and accept the Terms and Conditions of the service I will use. <https://epost.cypruspost.gov.cy/Content/TermsOfServicePdf/terms-en.pdf> Without it the answer is 400, listing the declarations.",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "label_portrait",
+            "in": "query",
+            "required": false,
+            "description": "Put the landscape label, still horizontal, at the top of a portrait A4 page (scaled to about 91%).",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "max_price",
+            "in": "query",
+            "required": false,
+            "description": "Do not create if the price in EUR is higher (exit code 3).",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "name": "dry_run",
+            "in": "query",
+            "required": false,
+            "description": "Do everything except pressing Create. Nothing is created or recorded, but it counts against the rate limit.",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "force",
+            "in": "query",
+            "required": false,
+            "description": "Create again although this reference was used before. Only once you have checked that the earlier shipment does not exist.",
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Queued.",
+            "headers": {
+              "Location": {
+                "description": "The job's status URL.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad input; nothing was created (exit_code 2).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong credentials.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Message"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "The rate limit (CYPOST_RATE_LIMIT) was reached; nothing was created.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before asking again.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RateLimited"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/jobs/{id}": {
+      "get": {
+        "operationId": "jobStatus",
+        "summary": "A job's status",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The job.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong credentials.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Message"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such job, or it expired or was deleted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Message"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "jobDelete",
+        "summary": "Forget a finished job and its label now",
+        "description": "Otherwise it is dropped CYPOST_JOB_TTL after it finished. A running job cannot be stopped.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted."
+          },
+          "401": {
+            "description": "Missing or wrong credentials.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Message"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such job, or it expired or was deleted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Message"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The job has not finished.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Message"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/jobs/{id}/result": {
+      "get": {
+        "operationId": "jobResult",
+        "summary": "A job's result",
+        "description": "Once the job has finished: exactly the status and body POST /v1/shipments would have answered with. Before that: 202 with the job's status.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Created, or with dry_run=true checked without creating anything.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/CreateResult"
+                    },
+                    {
+                      "$ref": "#/components/schemas/DryRun"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Still queued or running.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before asking again.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad input; nothing was created (exit_code 2).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong credentials.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Message"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such job, or it expired or was deleted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Message"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The reference was already used (exit_code 4).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The shipment may exist: do NOT retry before checking (exit_code 5).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Nothing was created; safe to retry (exit_code 3).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/healthz": {
+      "get": {
+        "operationId": "health",
+        "summary": "Liveness check",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "The server is up.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Health"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/openapi.json": {
+      "get": {
+        "operationId": "openapi",
+        "summary": "This document",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "The OpenAPI description.",
+            "content": {
+              "application/json": {}
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "basic": {
+        "type": "http",
+        "scheme": "basic",
+        "description": "When CYPOST_SERVER_USER and CYPOST_SERVER_PASSWORD are set."
+      },
+      "bearer": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "When CYPOST_SERVER_TOKEN is set."
+      }
+    },
+    "schemas": {
+      "CreateResult": {
+        "type": "object",
+        "required": [
+          "reference",
+          "barcode",
+          "post_reference",
+          "valid_until",
+          "quote"
+        ],
+        "properties": {
+          "reference": {
+            "type": "string"
+          },
+          "barcode": {
+            "type": "string",
+            "description": "The tracking number."
+          },
+          "post_reference": {
+            "type": "string"
+          },
+          "valid_until": {
+            "type": "string"
+          },
+          "label_url": {
+            "type": "string"
+          },
+          "label_error": {
+            "type": "string",
+            "description": "The shipment exists, but its label could not be fetched."
+          },
+          "label_file": {
+            "type": "string",
+            "description": "Command line only: where the label was saved."
+          },
+          "label_pdf_base64": {
+            "type": "string",
+            "contentEncoding": "base64",
+            "description": "HTTP only: the label PDF."
+          },
+          "quote": {
+            "$ref": "#/components/schemas/Quote"
+          },
+          "warning": {
+            "type": "string",
+            "description": "The shipment exists; something after it went wrong (journal, A4 placement)."
+          }
+        }
+      },
+      "Declaration": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "link": {
+            "type": "string"
+          }
+        }
+      },
+      "DryRun": {
+        "type": "object",
+        "required": [
+          "dry_run",
+          "reference",
+          "quote"
+        ],
+        "properties": {
+          "dry_run": {
+            "type": "boolean"
+          },
+          "reference": {
+            "type": "string"
+          },
+          "quote": {
+            "$ref": "#/components/schemas/Quote"
+          }
+        }
+      },
+      "Error": {
+        "type": "object",
+        "required": [
+          "error",
+          "exit_code"
+        ],
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "exit_code": {
+            "type": "integer",
+            "enum": [
+              2,
+              3,
+              4,
+              5
+            ],
+            "description": "2 fix the input, 3 nothing was created (safe to retry), 4 the reference was already used, 5 the shipment may exist (do NOT retry before checking)."
+          },
+          "problems": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Every mistake in the input."
+          },
+          "existing": {
+            "$ref": "#/components/schemas/JournalEntry",
+            "description": "The earlier run for this reference (exit codes 4 and 5)."
+          },
+          "declarations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Declaration"
+            },
+            "description": "What accepting the declarations declares."
+          }
+        }
+      },
+      "Health": {
+        "type": "object",
+        "required": [
+          "status",
+          "version"
+        ],
+        "properties": {
+          "status": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        }
+      },
+      "Item": {
+        "type": "object",
+        "required": [
+          "description",
+          "origin",
+          "quantity",
+          "unit_value_eur",
+          "unit_weight_g"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "type": "string",
+            "description": "In English, plain Latin letters."
+          },
+          "hs_code": {
+            "type": "string",
+            "description": "Customs code. Where the form picks one itself and the first six digits differ, cypost stops."
+          },
+          "origin": {
+            "type": "string",
+            "description": "ISO code of the country of origin."
+          },
+          "quantity": {
+            "type": "integer"
+          },
+          "unit_value_eur": {
+            "type": "number"
+          },
+          "unit_weight_g": {
+            "type": "integer"
+          }
+        }
+      },
+      "Job": {
+        "type": "object",
+        "required": [
+          "id",
+          "status",
+          "created_at",
+          "status_url",
+          "result_url"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "running",
+              "done",
+              "failed"
+            ]
+          },
+          "exit_code": {
+            "type": "integer",
+            "enum": [
+              0,
+              2,
+              3,
+              4,
+              5
+            ],
+            "description": "Once finished."
+          },
+          "error": {
+            "type": "string",
+            "description": "Why it failed."
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "finished_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "status_url": {
+            "type": "string"
+          },
+          "result_url": {
+            "type": "string"
+          }
+        }
+      },
+      "JournalEntry": {
+        "type": "object",
+        "properties": {
+          "reference": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "running",
+              "created",
+              "unknown"
+            ]
+          },
+          "barcode": {
+            "type": "string"
+          },
+          "post_reference": {
+            "type": "string"
+          },
+          "time": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "Message": {
+        "type": "object",
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "type": "string"
+          }
+        }
+      },
+      "Party": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "first_name": {
+            "type": "string"
+          },
+          "last_name": {
+            "type": "string"
+          },
+          "company": {
+            "type": "string"
+          },
+          "tax_id": {
+            "type": "string",
+            "description": "Tax code, VAT or IOSS number, at most 50 characters."
+          },
+          "email": {
+            "type": "string"
+          },
+          "phone": {
+            "type": "string",
+            "description": "International format, like +35799123456."
+          },
+          "country": {
+            "type": "string",
+            "description": "ISO 3166-1 alpha-2 code, see cypost countries."
+          },
+          "postal_code": {
+            "type": "string"
+          },
+          "city": {
+            "type": "string"
+          },
+          "region": {
+            "type": "string",
+            "description": "State or district."
+          },
+          "street": {
+            "type": "string"
+          },
+          "number": {
+            "type": "string"
+          },
+          "flat": {
+            "type": "string"
+          },
+          "building": {
+            "type": "string"
+          },
+          "address": {
+            "type": "string",
+            "description": "Recipient only: the whole address as text, one item per line, instead of the address fields."
+          }
+        }
+      },
+      "Quote": {
+        "type": "object",
+        "properties": {
+          "product": {
+            "type": "string"
+          },
+          "price_eur": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "options": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "offered_options": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "price_eur": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                }
+              }
+            }
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "description": {
+                  "type": "string"
+                },
+                "hs_code": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      },
+      "RateLimited": {
+        "type": "object",
+        "required": [
+          "error",
+          "exit_code",
+          "retry_after_seconds"
+        ],
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "exit_code": {
+            "type": "integer",
+            "enum": [
+              3
+            ],
+            "description": "Always 3: nothing was created."
+          },
+          "retry_after_seconds": {
+            "type": "integer"
+          }
+        }
+      },
+      "Shipment": {
+        "type": "object",
+        "required": [
+          "reference",
+          "service",
+          "nature",
+          "gross_weight_g",
+          "recipient",
+          "items"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "reference": {
+            "type": "string",
+            "description": "Your own ID for the shipment, required to create it. Never sent to the post office; used to refuse creating it twice."
+          },
+          "service": {
+            "type": "string",
+            "enum": [
+              "ems",
+              "letter",
+              "parcel",
+              "priority"
+            ]
+          },
+          "letter_size": {
+            "type": "string",
+            "enum": [
+              "irregular",
+              "large",
+              "small"
+            ],
+            "description": "For service letter."
+          },
+          "nature": {
+            "type": "string",
+            "enum": [
+              "documents",
+              "gift",
+              "other",
+              "return",
+              "sale",
+              "sample"
+            ]
+          },
+          "nature_other": {
+            "type": "string",
+            "description": "Explanation when nature is other."
+          },
+          "gross_weight_g": {
+            "type": "integer",
+            "description": "Weight with packaging, in grams."
+          },
+          "options": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Postal options by name, like \"Recorded Delivery\"."
+          },
+          "insured_value_eur": {
+            "type": "number",
+            "description": "Switches insurance on; at most the value of the items."
+          },
+          "documents": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "certificate",
+                "invoice",
+                "label",
+                "license"
+              ]
+            }
+          },
+          "sender": {
+            "$ref": "#/components/schemas/Party",
+            "description": "Fields left out are filled from sender.json in the cypost folder."
+          },
+          "recipient": {
+            "$ref": "#/components/schemas/Party"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Item"
+            }
+          }
+        }
+      }
+    }
+  }
+}

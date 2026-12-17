@@ -39,6 +39,9 @@ CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o d
 
 ## Not yet verified
 
+- Server mode has only run against the test stand-in (`server_test.go`) and a local smoke test; no live `quote`
+  or `create` has gone through it, and the Docker image has not been tried in server mode.
+
 - The new Telerik path in `label.js` has only run against the test stand-in. The same REST flow worked with curl on
   the live site, but no live `create` has used the new code yet.
 - `--label-portrait`: the PDF structure is checked, but nobody has confirmed the printed result.
@@ -66,7 +69,13 @@ CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o d
 - MIT allows any use, so the README's usage rules are requests, not license terms. The user has been told this.
 - The copyright holder is "the cypost authors". The user may want their own name there.
 - Offered but not done: a script that turns an Etsy receipt into a cypost shipment.
-- Decided against: an HTTP server mode. Other apps should run cypost with `exec`, keeping the exit-code contract.
+- HTTP server mode (`cypost server`) was first decided against, then requested by the user on 2026-12-17 and built:
+  sync `POST /v1/shipments`, async `/v1/jobs`, rate limit (default 5/day, global), optional basic auth / bearer token.
+  `GET /openapi.json` serves an OpenAPI spec generated from the route table and Go types (`spec.go`,
+  `internal/openapi`); `go generate` refreshes the copy in `docs/openapi.json`. Job IDs use the stdlib `uuid`
+  package, so the module needs Go 1.27; it pins the latest release, 1.27.5 (also the Docker builder, `golang:1.27.5-bookworm`).
+  CI fails when `go generate` changes anything; releases attach `cypost-openapi.json` (with the tag as version).
+  Open questions: the rate limit is global, not per client; jobs and the limit window are in memory only.
 
 ## Working rules learned in this project
 

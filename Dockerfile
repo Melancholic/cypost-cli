@@ -1,5 +1,5 @@
 # The Go stage runs on the build machine and cross-compiles, so multi-arch builds need no emulation.
-FROM --platform=$BUILDPLATFORM golang:1.24-bookworm AS build
+FROM --platform=$BUILDPLATFORM golang:1.27.5-bookworm AS build
 ARG TARGETOS TARGETARCH
 ARG VERSION=dev
 WORKDIR /src
@@ -20,5 +20,7 @@ ENV CYPOST_HOME=/data \
     CYPOST_BROWSER=/usr/bin/chromium-headless-shell \
     CYPOST_BROWSER_FLAGS="--no-sandbox --disable-dev-shm-usage"
 VOLUME /data
+# Only used by "cypost server --host 0.0.0.0".
+EXPOSE 8080
 # tini reaps the browser's helper processes.
 ENTRYPOINT ["tini", "--", "cypost"]

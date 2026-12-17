@@ -17,46 +17,46 @@ type Party struct {
 	FirstName  string `json:"first_name"`
 	LastName   string `json:"last_name"`
 	Company    string `json:"company,omitempty"`
-	TaxID      string `json:"tax_id,omitempty"`
+	TaxID      string `json:"tax_id,omitempty" doc:"Tax code, VAT or IOSS number, at most 50 characters."`
 	Email      string `json:"email,omitempty"`
-	Phone      string `json:"phone,omitempty"` // E.164, e.g. +35799123456
-	Country    string `json:"country,omitempty"`
+	Phone      string `json:"phone,omitempty" doc:"International format, like +35799123456."`
+	Country    string `json:"country,omitempty" doc:"ISO 3166-1 alpha-2 code, see cypost countries."`
 	PostalCode string `json:"postal_code"`
 	City       string `json:"city,omitempty"`
-	Region     string `json:"region,omitempty"`
+	Region     string `json:"region,omitempty" doc:"State or district."`
 	Street     string `json:"street"`
 	Number     string `json:"number,omitempty"`
 	Flat       string `json:"flat,omitempty"`
 	Building   string `json:"building,omitempty"`
 	// Address is the recipient's whole address as text; SplitAddress turns it into the fields above.
-	Address string `json:"address,omitempty"`
+	Address string `json:"address,omitempty" doc:"Recipient only: the whole address as text, one item per line, instead of the address fields."`
 }
 
 type Item struct {
-	Description  string  `json:"description"`
-	HSCode       string  `json:"hs_code,omitempty"`
-	Origin       string  `json:"origin"`
-	Quantity     int     `json:"quantity"`
-	UnitValueEUR float64 `json:"unit_value_eur"`
-	UnitWeightG  int     `json:"unit_weight_g"`
+	Description  string  `json:"description" required:"true" doc:"In English, plain Latin letters."`
+	HSCode       string  `json:"hs_code,omitempty" doc:"Customs code. Where the form picks one itself and the first six digits differ, cypost stops."`
+	Origin       string  `json:"origin" required:"true" doc:"ISO code of the country of origin."`
+	Quantity     int     `json:"quantity" required:"true"`
+	UnitValueEUR float64 `json:"unit_value_eur" required:"true"`
+	UnitWeightG  int     `json:"unit_weight_g" required:"true"`
 }
 
 type Shipment struct {
 	// Reference is the caller's own ID. It is never sent to the post office;
 	// cypost uses it to refuse creating the same shipment twice.
-	Reference    string   `json:"reference,omitempty"`
-	Service      string   `json:"service"`
-	LetterSize   string   `json:"letter_size,omitempty"`
-	Nature       string   `json:"nature"`
-	NatureOther  string   `json:"nature_other,omitempty"`
-	GrossWeightG int      `json:"gross_weight_g"`
-	Options      []string `json:"options,omitempty"`
+	Reference    string   `json:"reference,omitempty" required:"true" doc:"Your own ID for the shipment, required to create it. Never sent to the post office; used to refuse creating it twice."`
+	Service      string   `json:"service" required:"true" enum:"service"`
+	LetterSize   string   `json:"letter_size,omitempty" enum:"letter_size" doc:"For service letter."`
+	Nature       string   `json:"nature" required:"true" enum:"nature"`
+	NatureOther  string   `json:"nature_other,omitempty" doc:"Explanation when nature is other."`
+	GrossWeightG int      `json:"gross_weight_g" required:"true" doc:"Weight with packaging, in grams."`
+	Options      []string `json:"options,omitempty" doc:"Postal options by name, like \"Recorded Delivery\"."`
 	// InsuredValueEUR switches insurance on. It may not exceed the value of the items.
-	InsuredValueEUR float64  `json:"insured_value_eur,omitempty"`
-	Documents       []string `json:"documents,omitempty"`
-	Sender          Party    `json:"sender"`
-	Recipient       Party    `json:"recipient"`
-	Items           []Item   `json:"items"`
+	InsuredValueEUR float64  `json:"insured_value_eur,omitempty" doc:"Switches insurance on; at most the value of the items."`
+	Documents       []string `json:"documents,omitempty" enum:"documents"`
+	Sender          Party    `json:"sender" doc:"Fields left out are filled from sender.json in the cypost folder."`
+	Recipient       Party    `json:"recipient" required:"true"`
+	Items           []Item   `json:"items" required:"true"`
 }
 
 // Codes used by the ePost form.

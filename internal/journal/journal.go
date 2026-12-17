@@ -21,7 +21,7 @@ const (
 
 type Entry struct {
 	Reference string    `json:"reference"`
-	Status    string    `json:"status"`
+	Status    string    `json:"status" enum:"journal_status"`
 	Barcode   string    `json:"barcode,omitempty"`
 	Post      string    `json:"post_reference,omitempty"`
 	Time      time.Time `json:"time"`

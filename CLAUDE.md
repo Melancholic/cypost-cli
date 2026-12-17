@@ -22,7 +22,7 @@ Use [Conventional Commits](https://www.conventionalcommits.org): `<type>[(scope)
 
 ## CI and branch protection
 
-- `.github/workflows/ci.yml` (job `test`: gofmt, vet, all tests, a build for every release target) runs on pull requests
+- `.github/workflows/ci.yml` (job `test`: gofmt, `go generate` leaves no changes, vet, all tests, a build for every release target) runs on pull requests
   and pushes to `main`. The release workflow reuses it.
 - The "protect main" ruleset: no deletion, no force-push, changes through a PR, and `test` must pass.
   Repository admins (the owner) may bypass it. If the job is renamed, update the ruleset's required check too.
@@ -40,7 +40,8 @@ Use [Conventional Commits](https://www.conventionalcommits.org): `<type>[(scope)
 - To release, the user presses "Run workflow" on Actions → release (branch `main`). `.github/workflows/release.yml`
   checks that whoever started it is a repository admin, computes the version with `scripts/next-version`, runs the
   tests (`ci.yml`), creates the tag on the tested commit, publishes the GitHub release (binaries for linux/amd64,
-  linux/arm64, darwin/arm64, windows/amd64 + `SHA256SUMS`, generated notes) and then pushes
+  linux/arm64, darwin/amd64, darwin/arm64, windows/amd64, windows/arm64, `cypost-openapi.json` (the committed spec with the tag as its version)
+  + `SHA256SUMS`, generated notes) and then pushes
   `ghcr.io/melancholic/cypost-cli` for amd64 and arm64.
 - Fallback: an admin may push a `vX.Y.Z` tag by hand; the same workflow then checks that the tag is on `main` and
   matches the commits. Admin-only is enforced by that check in the workflow, not by a ruleset: GitHub doesn't let
@@ -56,8 +57,9 @@ Read it at the start of a session and update it before you finish.
 ## Commands
 
 ```
-go build -o cypost .                       # build (no third-party Go dependencies; module name is `cypost`)
+go build -o cypost .                       # build (Go 1.27.5+, no third-party Go dependencies; module name is `cypost`)
 go test ./...                              # all tests
+go generate ./...                          # regenerate docs/openapi.json after API or type changes
 go test -run TestCreate .                  # one end-to-end test
 go test ./internal/shipment -run TestValidate
 go run . check -f examples/order.json --sender examples/sender.json   # offline validation, no browser
@@ -74,11 +76,19 @@ a stand-in that mimics the real page's field IDs, Kendo widget calls and rules (
 The full description, with diagrams and the reasons behind each decision, is in `docs/ARCHITECTURE.md`. Keep it
 in sync when the flow, a package's role or a decision changes.
 
-Flow: `main.go` → `shipment` (decode/normalize/validate) → `journal` (claim reference) → `epost` (fill + create via JS) → `chrome` (DevTools protocol).
+Flow: `main.go` (or `server.go`) → `shipment` (decode/normalize/validate) → `journal` (claim reference) → `epost` (fill + create via JS) → `chrome` (DevTools protocol).
 
 - **`main.go`**: subcommands `create`, `quote`, `check`, `countries`. Every field has a flag; flags are collected in `late`
   closures and applied *after* the file is decoded so they always win. Sender defaults come from `sender.json` in
   `CYPOST_HOME` (or `os.UserConfigDir()/cypost`). Results go to stdout as JSON, errors to stderr as JSON via `failure`.
+- **`server.go`**: `cypost server` / `cypost --server`. `ship` is split into `parse` (offline) and `execute` (journal + browser);
+  the server maps query parameters to the same flags, the body to `-f -`, and exit codes to HTTP statuses (`statusFor`),
+  keeping `exit_code` in every error body. `execute` runs on a detached context so a dropped connection or shutdown
+  never cuts off a started create. Rate limit, auth, workers and job TTL come from `CYPOST_RATE_LIMIT`,
+  `CYPOST_SERVER_USER`/`_PASSWORD`/`_TOKEN`, `CYPOST_SERVER_WORKERS`, `CYPOST_JOB_TTL`. Jobs live in memory only.
+  The OpenAPI spec is generated: `spec.go` (`routeTable`, `openapiSpec`) + `internal/openapi` (reflection over `json`,
+  `doc`, `enum`, `required` tags). Add routes to `routeTable`, describe fields with tags, then run `go generate ./...`
+  to refresh `docs/openapi.json`; `TestOpenAPISpec` fails while it is stale. Never edit that file by hand.
 - **Declarations**: without `--accept-declarations`, `create` asks about each one (`declare.go`) only when stdin and stderr
   are terminals (`term_*.go`, stdlib syscalls) and the shipment is not on stdin; otherwise exit 2 with `declarations` listed.
   A program calling cypost must never hang on a question.

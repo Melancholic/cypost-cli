@@ -44,11 +44,11 @@ type Quote struct {
 }
 
 type Created struct {
-	Barcode       string `json:"barcode"`
-	PostReference string `json:"post_reference"`
-	ValidUntil    string `json:"valid_until"`
+	Barcode       string `json:"barcode" required:"true" doc:"The tracking number."`
+	PostReference string `json:"post_reference" required:"true"`
+	ValidUntil    string `json:"valid_until" required:"true"`
 	LabelURL      string `json:"label_url,omitempty"`
-	LabelError    string `json:"label_error,omitempty"`
+	LabelError    string `json:"label_error,omitempty" doc:"The shipment exists, but its label could not be fetched."`
 	Label         []byte `json:"-"`
 }
 

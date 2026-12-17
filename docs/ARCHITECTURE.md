@@ -46,6 +46,7 @@ outside itself is a Chromium-family browser.
 | Package | Responsibility |
 |---|---|
 | `main.go`, `declare.go`, `term_*.go` | Commands, flags, sender defaults, declaration prompts, mapping errors to exit codes |
+| `server.go` | `cypost server`: the HTTP API, jobs, rate limit and authentication on top of the same `parse` and `execute` as the CLI |
 | `internal/shipment` | The input schema: strict JSON and Markdown decoding, address text splitting, normalization, validation, form codes, countries |
 | `internal/journal` | Duplicate protection and the record of created shipments |
 | `internal/epost` | Driving the form: the Go side builds a job and runs embedded JavaScript in the page |
@@ -183,7 +184,47 @@ original label and adds a `warning`.
   `existing`, `declarations`), and the exit code.
 - **Declarations**: `--accept-declarations` ticks the form's three declarations on the caller's behalf. Without it,
   cypost asks at a terminal, and fails with exit 2 anywhere else, so a calling program never hangs on a question.
-- **Integration**: other programs run cypost as a process. There is no server mode (see [Decisions](#decisions)).
+- **Integration**: other programs run cypost as a process, or call `cypost server` over HTTP.
+
+### Server mode
+
+`ship` in `main.go` is split in two: `parse` (flags, file, sender, offline validation) and `execute` (journal,
+browser, result). The CLI adds the terminal prompt and writes the label file; `server.go` translates query
+parameters into the same flags, feeds the request body in as `-f -`, and returns the label base64-encoded. So both
+front ends share one code path for validation, duplicates and the exit-code contract, and every HTTP error body
+carries the same `exit_code` as the CLI would exit with.
+
+```mermaid
+sequenceDiagram
+    participant C as Caller
+    participant S as server.go
+    participant X as execute
+    C->>S: POST /v1/jobs?accept_declarations=true
+    S->>S: auth, parse + validate (400, free)
+    S->>S: rate limit (429)
+    S-->>C: 202 {id, status_url, result_url}
+    S->>S: wait for a worker slot
+    S->>X: execute (detached context)
+    X-->>S: result or failure
+    C->>S: GET /v1/jobs/{id}/result
+    S-->>C: same status and body as the synchronous call
+```
+
+- **No run is cut off once the browser starts.** `execute` gets a context without cancellation (only the
+  `--timeout` applies), so a dropped HTTP connection or a shutdown cannot interrupt a create after Create was
+  pressed. Shutdown waits for running work; a request still waiting for a worker slot ends with exit 3.
+- **Bad input is free.** Parsing and validation happen before the rate limiter takes a slot, so a typo never uses
+  up the daily allowance.
+- **One worker by default** (`CYPOST_SERVER_WORKERS`): each run starts its own browser. The journal's `O_EXCL`
+  claim still guards against two concurrent requests with the same reference.
+- **The OpenAPI spec is generated, not written.** `routeTable()` in `spec.go` both registers each handler and
+  describes it (summary, responses, which body types), so an endpoint cannot exist undocumented. Schemas come from
+  the Go types through `internal/openapi`, a small reflection generator that reads `json` tags plus `doc`, `enum`
+  and `required`; enum values come from the `shipment` maps, and the create query parameters from `createOptions`,
+  the same table `accept` uses. The server builds the spec at start and serves it at `/openapi.json` with its
+  version. `go generate` writes the same document to `docs/openapi.json` (version `dev`) for readers;
+  `TestOpenAPISpec` fails in CI when that file is stale.
+- **State is in memory.** Jobs and the rate-limit window are lost on restart; the journal on disk is not.
 
 ## Testing
 
@@ -198,7 +239,7 @@ original label and adds a `warning`.
 
 ## Build and release
 
-- Every pull request to `main` runs `.github/workflows/ci.yml` (gofmt, vet, all tests including the browser
+- Every pull request to `main` runs `.github/workflows/ci.yml` (gofmt, a check that `go generate` changes nothing, vet, all tests including the browser
   tests, and a build for every release target). Its `test` job is a required check in the ruleset protecting `main`.
 - Versions come only from git tags (`vX.Y.Z` on `main`). `main.version` is `dev` and is set at build time with
   `-ldflags "-X main.version=<tag>"`.
@@ -207,7 +248,8 @@ original label and adds a `warning`.
   CI reports the next version in every run's summary.
 - An admin releases with the "Run workflow" button of `.github/workflows/release.yml`. It checks that the person
   who started it is an admin, computes the version, runs all tests, tags the tested commit, publishes the release
-  with binaries for linux/amd64, linux/arm64, darwin/arm64, windows/amd64 and `SHA256SUMS`, and then pushes a
+  with binaries for linux/amd64, linux/arm64, darwin/amd64, darwin/arm64, windows/amd64, windows/arm64, the OpenAPI spec
+  (`cypost-openapi.json`, version set to the tag) and `SHA256SUMS`, and then pushes a
   multi-arch image to `ghcr.io/melancholic/cypost-cli`. A tag pushed by hand runs the same steps after checking
   that it is on `main` and matches the commits.
 - The Docker image is Debian slim with `chromium-headless-shell` and `tini`. It runs as a non-root user, keeps
@@ -219,7 +261,7 @@ original label and adds a `warning`.
 |---|---|
 | Drive the public form in a real browser | There is no API. A real browser runs the site's own scripts and validation, so cypost stays close to manual use. |
 | No third-party Go dependencies | A small, auditable binary that is easy to build, and fewer supply-chain risks for a tool that handles personal data and money. |
-| Run as a process, no HTTP server | Starting a browser costs far more than starting a process. Exit codes already carry the retry contract, and a server would add authentication and an extra "connection dropped mid-create" failure mode. |
+| Process first, optional HTTP server | Exit codes carry the retry contract, so the server reuses them in every error body rather than inventing its own. The "connection dropped mid-create" risk is handled by never cancelling a started run and by the async job API. Authentication is opt-in and the rate limit (5 a day) is on by default, both set through the environment. |
 | A journal on disk, not a database | One file per reference with `O_EXCL` is atomic, works across processes and needs no setup. |
 | Strict input | A typo in a customs declaration must fail loudly. |
 | Keep address street lines whole | Splitting off house numbers and flats is guesswork across countries, and the form only requires the street. |
