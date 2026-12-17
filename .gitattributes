@@ -1,0 +1,13 @@
+# Normalise line endings: LF in the repo and in working trees, on every OS
+* text=auto eol=lf
+
+*.go diff=golang
+*.md diff=markdown
+*.html diff=html
+
+*.pdf binary
+*.png binary
+*.exe binary
+
+# Third-party file used only by the tests: hide it from language stats and diffs
+testdata/jquery-*.min.js linguist-vendored -diff
