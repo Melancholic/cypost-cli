@@ -1,0 +1,240 @@
+# Architecture
+
+How cypost is built, and why. For using cypost, see the [README](../README.md).
+
+## The problem it solves
+
+Cyprus Post has no public API for creating shipments. The only way in is the guest form at
+`epost.cypruspost.gov.cy/one-time-customer`: a multi-step wizard built with jQuery and Kendo UI. cypost fills in
+that form the way a person would, in a real browser, and gives back the result as JSON.
+
+Three requirements shape most of the design:
+
+1. **Never create a shipment twice.** Each shipment costs money. If cypost can't tell whether a shipment was
+   created, it has to say so, not guess.
+2. **Callers are programs.** Shops and scripts call cypost, so its output and exit codes are a contract.
+3. **Customer data must not stay behind.** cypost handles names and addresses but keeps no copy of them.
+
+## Overview
+
+```mermaid
+flowchart LR
+    caller["Caller<br/>(person or program)"] -->|"JSON / Markdown<br/>flags"| main
+    subgraph cypost
+        main["main.go<br/>commands, flags,<br/>exit codes"]
+        shipment["internal/shipment<br/>decode, split address,<br/>normalize, validate"]
+        journal["internal/journal<br/>one file per reference"]
+        epost["internal/epost<br/>Go + embedded JS"]
+        chrome["internal/chrome<br/>DevTools client"]
+        pdf["internal/pdf<br/>label on A4"]
+        main --> shipment
+        main --> journal
+        main --> epost
+        main --> pdf
+        epost --> chrome
+    end
+    chrome -->|"DevTools protocol<br/>(local WebSocket)"| browser["Chrome / Edge /<br/>headless shell"]
+    browser -->|HTTPS| site["ePost guest form"]
+    journal --> disk[("CYPOST_HOME/created/")]
+    main -->|"stdout: result JSON<br/>stderr: error JSON<br/>exit code"| caller
+```
+
+cypost is a single Go binary with **no third-party Go dependencies**. That includes the WebSocket client, the PDF
+editing and the terminal detection, which are all written on top of the standard library. The only thing it needs
+outside itself is a Chromium-family browser.
+
+| Package | Responsibility |
+|---|---|
+| `main.go`, `declare.go`, `term_*.go` | Commands, flags, sender defaults, declaration prompts, mapping errors to exit codes |
+| `internal/shipment` | The input schema: strict JSON and Markdown decoding, address text splitting, normalization, validation, form codes, countries |
+| `internal/journal` | Duplicate protection and the record of created shipments |
+| `internal/epost` | Driving the form: the Go side builds a job and runs embedded JavaScript in the page |
+| `internal/chrome` | Starting the browser with a throwaway profile, and a minimal DevTools-protocol client |
+| `internal/pdf` | Placing the landscape label on a portrait A4 page (`--label-portrait`) |
+
+## A `create` run, step by step
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as Caller
+    participant M as main
+    participant S as shipment
+    participant J as journal
+    participant E as epost
+    participant B as Browser + ePost
+    C->>M: create -f order.json
+    M->>S: Decode (file), apply flags, FillSender
+    M->>S: SplitAddress, Normalize, Validate
+    S-->>M: problems → exit 2
+    M->>M: declarations: flag, or ask at a terminal, else exit 2
+    M->>J: Claim(reference)
+    J-->>M: already there → exit 4 (or 5 if unfinished)
+    M->>E: Fill
+    E->>B: open form, run fill.js (all wizard steps)
+    B-->>E: quote (product, price, options)
+    E-->>M: Session + quote
+    M->>M: --max-price check → release claim, exit 3
+    M->>E: Create
+    E->>B: create.js: tick declarations, press Create once
+    loop every 200 ms
+        E->>B: read window.__cypost
+    end
+    B-->>E: Done (barcode, item ID) / Error
+    E->>B: label.js: render the label PDF
+    E-->>M: Created
+    M->>J: Save(created, barcode)
+    M->>M: write label (optionally on A4)
+    M-->>C: result JSON, exit 0
+```
+
+`quote` stops after `Fill`. `create --dry-run` also runs the declaration check (`create.js` without pressing
+Create), only looks the reference up instead of claiming it, and records nothing.
+
+### Input: one schema, two formats
+
+- **JSON** is decoded with `DisallowUnknownFields`. A misspelled customs field is an error, not something silently
+  dropped.
+- **Markdown** is turned into the same map and then decoded **through JSON**, so both formats share one strict schema.
+  `Decode` picks the format by whether the content starts with `{`.
+- **Flags** are collected as closures and applied after the file is decoded, so a flag always wins over the file.
+- **Sender defaults** come from `sender.json` in `CYPOST_HOME`. The sender's address is all or nothing: it is never
+  assembled from two sources.
+- **Recipient address text** (`address`) is split into fields before normalizing. Street lines are kept as written;
+  house number, flat and building stay empty on purpose (see [Decisions](#decisions)).
+- **Validation** reports every problem at once, mirroring the form's rules (lengths, Latin-only descriptions, phone
+  format, US and priority requirements, weights, insurance), so mistakes surface before a browser is started.
+
+### Driving the form
+
+The Go side (`epost.go`) turns the shipment into a **job**: plain JSON with form codes, country IDs and weights in kg.
+It then evaluates embedded JavaScript (`//go:embed`) in the page:
+
+| Script | Does | Never does |
+|---|---|---|
+| `fill.js` | Walks the wizard: item details, options, content pieces, sender (street must match the Cyprus Post directory), addressee, summary. Returns the quote. Installs jQuery hooks that record what happens to the create request in `window.__cypost`. | Tick declarations, press Create, add to the cart |
+| `create.js` | Ticks the three declarations, checks that the cart box is off and the form is valid, then presses Create **once** (or only checks, for `--dry-run`) | Press Create twice |
+| `label.js` | Gets the label PDF through the site's report viewer (Telerik Reporting REST API) and returns it base64-encoded | Fail the run |
+
+Working inside the page, through the site's own widgets (Kendo), keeps cypost close to what a person does and makes
+the form's own validation apply. When the page changes, `fill.js` reports the wizard step that failed.
+
+### The browser
+
+`internal/chrome` starts the browser with `--remote-debugging-port=0` and a **fresh temporary profile**, reads the
+port from `DevToolsActivePort`, and speaks the DevTools protocol over a small hand-written WebSocket client
+(`ws.go`). The profile is deleted on `Close`, so no cookies, cache or form data stay behind.
+`CYPOST_BROWSER` picks the binary, and `CYPOST_BROWSER_FLAGS` adds flags (the Docker image adds `--no-sandbox`).
+
+## Not creating anything twice
+
+This is the core of the design. Three mechanisms work together.
+
+**1. The journal** (`internal/journal`): one small JSON file per reference in `CYPOST_HOME/created/`, named after the
+SHA-256 hash of the reference (its first 16 bytes, in hex). It holds the reference, status, barcode and time: no names or addresses.
+`Claim` creates the file with `O_EXCL`, which is both the duplicate check and a lock across processes.
+
+```mermaid
+stateDiagram-v2
+    [*] --> running: Claim (O_EXCL)
+    running --> [*]: Release (certain nothing was created)
+    running --> created: Done with barcode
+    running --> unknown: Create pressed, no clear answer
+    created --> [*]: later runs → exit 4
+    unknown --> [*]: later runs → exit 5 until checked
+```
+
+A file left in `running` (for example after a crash) counts as unknown. `--force` overrides an existing entry and,
+if the new run creates nothing, puts the old entry back.
+
+**2. Knowing whether Create was sent.** `fill.js` hooks the page's jQuery AJAX events and records whether the create
+request was **sent**, whether it **succeeded**, or whether it **failed**. Go polls that state. Any error after the
+request was sent is reported as `epost.ErrUnknown`, never as "nothing created".
+
+**3. Exit codes as a contract.**
+
+| Code | Meaning | Caller should |
+|---|---|---|
+| 0 | Created | Store barcode and label |
+| 2 | Bad input or declarations not accepted; nothing was sent | Fix the input |
+| 3 | Nothing was created (refused, site down, over `--max-price`) | Retry |
+| 4 | This reference was already created | Not retry; see `existing` |
+| 5 | Create was pressed but the outcome is unknown | Check ePost before anything else |
+
+Once a shipment exists, later problems never turn into failures. A journal write error becomes `warning`, and a label
+problem becomes `label_error` or a `warning`, because a non-zero exit code would invite a retry.
+
+## The label
+
+The label page is a Telerik Reporting viewer. `label.js` reads the viewer's settings from the page and uses its REST
+service: register a client, create a report instance, render a PDF document, wait until it is ready, download it.
+
+`--label-portrait` (`internal/pdf`) puts the 220 × 100 mm landscape label on a portrait A4 page. It appends a PDF
+**incremental update**: a new version of the page object with an A4 MediaBox, and its content wrapped in a
+`q … cm` / `Q` pair that scales the label (to about 91%, since A4 is narrower than the label) and moves it to the top.
+The original bytes stay untouched. Only classic cross-reference tables are supported; anything else keeps the
+original label and adds a `warning`.
+
+## Interfaces
+
+- **Input**: a JSON or Markdown file, or standard input with `-f -`, plus flags. Flags follow the fields:
+  `--sender-<field>`, `--recipient-<field>`, `--<field>`.
+- **Output**: result JSON on stdout, error JSON on stderr (`error`, `exit_code`, and as needed `problems`,
+  `existing`, `declarations`), and the exit code.
+- **Declarations**: `--accept-declarations` ticks the form's three declarations on the caller's behalf. Without it,
+  cypost asks at a terminal, and fails with exit 2 anywhere else, so a calling program never hangs on a question.
+- **Integration**: other programs run cypost as a process. There is no server mode (see [Decisions](#decisions)).
+
+## Testing
+
+- **Unit tests** cover the schema, the Markdown format, validation, address splitting, PDF placement and the
+  declaration prompt.
+- **End-to-end tests** (`main_test.go`) drive a real browser against `testdata/form.html`, a stand-in for the ePost
+  form. It mimics the real field IDs, the Kendo widget calls, the form's rules, the create endpoint and the Telerik
+  label service, without Kendo itself. The tests check the exit-code contract, duplicate refusal, that the cart is
+  never used, and that Create is pressed at most once. They never contact the post office, and they are skipped if
+  no browser is found.
+- When `fill.js` starts relying on new page behaviour, the stand-in has to be extended to match.
+
+## Build and release
+
+- Every pull request to `main` runs `.github/workflows/ci.yml` (gofmt, vet, all tests including the browser
+  tests, and a build for every release target). Its `test` job is a required check in the ruleset protecting `main`.
+- Versions come only from git tags (`vX.Y.Z` on `main`). `main.version` is `dev` and is set at build time with
+  `-ldflags "-X main.version=<tag>"`.
+- The commits decide the version (`scripts/next-version`): breaking → major (minor at `v0.x`), `feat` → minor,
+  else patch. PRs are squash-merged with a checked Conventional Commit title, so every commit on `main` counts.
+  CI reports the next version in every run's summary.
+- An admin releases with the "Run workflow" button of `.github/workflows/release.yml`. It checks that the person
+  who started it is an admin, computes the version, runs all tests, tags the tested commit, publishes the release
+  with binaries for linux/amd64, linux/arm64, darwin/arm64, windows/amd64 and `SHA256SUMS`, and then pushes a
+  multi-arch image to `ghcr.io/melancholic/cypost-cli`. A tag pushed by hand runs the same steps after checking
+  that it is on `main` and matches the commits.
+- The Docker image is Debian slim with `chromium-headless-shell` and `tini`. It runs as a non-root user, keeps
+  `CYPOST_HOME` in a `/data` volume, and cross-compiles Go in the build stage instead of emulating it.
+
+## Decisions
+
+| Decision | Why |
+|---|---|
+| Drive the public form in a real browser | There is no API. A real browser runs the site's own scripts and validation, so cypost stays close to manual use. |
+| No third-party Go dependencies | A small, auditable binary that is easy to build, and fewer supply-chain risks for a tool that handles personal data and money. |
+| Run as a process, no HTTP server | Starting a browser costs far more than starting a process. Exit codes already carry the retry contract, and a server would add authentication and an extra "connection dropped mid-create" failure mode. |
+| A journal on disk, not a database | One file per reference with `O_EXCL` is atomic, works across processes and needs no setup. |
+| Strict input | A typo in a customs declaration must fail loudly. |
+| Keep address street lines whole | Splitting off house numbers and flats is guesswork across countries, and the form only requires the street. |
+| Never use the online cart | Payment happens at the counter, and the cart would change what gets created. Tests check this. |
+| Stop when the form picks a different HS code | If the first six digits differ from the given `hs_code`, cypost stops rather than declare something else. |
+| Incremental PDF update for the A4 label | Leaves the post office's PDF intact and needs no PDF library. |
+
+## Limits and risks
+
+- **The site can change at any time.** cypost depends on field IDs, Kendo widgets, response formats and the label
+  viewer. When the form changes, `fill.js`, `create.js` or `label.js` and the stand-in form have to be updated.
+- **Duplicate protection is local.** It only works within one `CYPOST_HOME`. Two machines with different folders
+  can create the same order twice.
+- **Address splitting is heuristic.** It works for common layouts (US, UK, much of Europe, Australia). Unusual
+  formats are refused rather than guessed, and the caller can give fields instead.
+- **`--label-portrait` supports one PDF layout**, the one the post office produces today.
+- **Personal use only.** cypost is an unofficial client of a public form, meant for creating shipments one at a time
+  (see the README's disclaimer).
