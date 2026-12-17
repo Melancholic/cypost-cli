@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"flag"
 	"io"
@@ -180,6 +181,24 @@ func TestServerCreate(t *testing.T) {
 	code, m, h := call(t, "POST", hs.URL+"/v1/jobs?accept_declarations=true", orderJSON(t, "A-2"))
 	if code != 429 || h.Get("Retry-After") == "" || m["exit_code"] != float64(exitFailed) {
 		t.Fatal("the third request must hit the limit:", code, m)
+	}
+}
+
+func TestServerDryRunReturnsSampleLabel(t *testing.T) {
+	creates := site(t, created)
+	hs, _ := api(t, serverConfig{})
+	for _, q := range []string{"", "&label_portrait=true"} {
+		code, m, _ := call(t, "POST", hs.URL+"/v1/shipments?accept_declarations=true&dry_run=true"+q, orderJSON(t, "D-1"))
+		if code != 200 || m["dry_run"] != true || creates.Load() != 0 {
+			t.Fatal(code, m, creates.Load())
+		}
+		b, err := base64.StdEncoding.DecodeString(m["label_pdf_base64"].(string))
+		if err != nil || !bytes.HasPrefix(b, []byte("%PDF-")) || !bytes.Contains(b, []byte("NOT A SHIPMENT")) {
+			t.Fatalf("sample label: %v %q", err, b)
+		}
+		if a4 := bytes.Contains(b, []byte("/MediaBox[0 0 595.28 841.89]")); a4 != (q != "") {
+			t.Fatalf("label_portrait=%v, but A4 page is %v", q != "", a4)
+		}
 	}
 }
 

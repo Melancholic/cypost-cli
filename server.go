@@ -18,6 +18,8 @@ import (
 	"sync"
 	"time"
 	"uuid"
+
+	"cypost/internal/pdf"
 )
 
 const maxBody = 1 << 20
@@ -415,8 +417,16 @@ func (s *server) run(ctx context.Context, req *request, started func()) (int, an
 		code, body := report(err)
 		return statusFor[code], body
 	}
-	if c, ok := res.(*createResult); ok {
+	switch c := res.(type) {
+	case *createResult:
 		c.LabelPDF = c.Label
+	case *dryRun:
+		c.LabelPDF = pdf.Sample(c.Reference)
+		if req.portrait {
+			if b, err := pdf.Portrait(c.LabelPDF); err == nil {
+				c.LabelPDF = b
+			}
+		}
 	}
 	return http.StatusOK, res
 }

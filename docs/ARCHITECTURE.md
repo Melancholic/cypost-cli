@@ -51,7 +51,7 @@ outside itself is a Chromium-family browser.
 | `internal/journal` | Duplicate protection and the record of created shipments |
 | `internal/epost` | Driving the form: the Go side builds a job and runs embedded JavaScript in the page |
 | `internal/chrome` | Starting the browser with a throwaway profile, and a minimal DevTools-protocol client |
-| `internal/pdf` | Placing the landscape label on a portrait A4 page (`--label-portrait`) |
+| `internal/pdf` | Placing the landscape label on a portrait A4 page (`--label-portrait`); the sample label the server returns for a dry run |
 
 ## A `create` run, step by step
 

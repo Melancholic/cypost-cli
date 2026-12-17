@@ -356,6 +356,7 @@ type dryRun struct {
 	DryRun    bool        `json:"dry_run" required:"true"`
 	Reference string      `json:"reference" required:"true"`
 	Quote     epost.Quote `json:"quote" required:"true"`
+	LabelPDF  []byte      `json:"label_pdf_base64,omitempty" doc:"HTTP only: a sample label marked as not a shipment, for testing label handling."`
 }
 
 func (c *createResult) warn(msg string) { c.Warning = strings.TrimPrefix(c.Warning+"; ", "; ") + msg }
@@ -441,7 +442,7 @@ func execute(ctx context.Context, r *request) (any, error) {
 		if err := f.Check(ctx); err != nil {
 			return nil, err
 		}
-		return &dryRun{true, s.Reference, f.Quote}, nil
+		return &dryRun{DryRun: true, Reference: s.Reference, Quote: f.Quote}, nil
 	}
 	c, err := f.Create(ctx)
 	if errors.Is(err, epost.ErrUnknown) {

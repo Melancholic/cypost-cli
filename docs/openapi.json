@@ -644,6 +644,11 @@
           },
           "quote": {
             "$ref": "#/components/schemas/Quote"
+          },
+          "label_pdf_base64": {
+            "type": "string",
+            "contentEncoding": "base64",
+            "description": "HTTP only: a sample label marked as not a shipment, for testing label handling."
           }
         }
       },

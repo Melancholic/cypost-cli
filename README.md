@@ -324,6 +324,8 @@ curl -u shop:secret -H 'Content-Type: application/json' --data-binary @order.jso
 
 The answer is the same JSON as `cypost create` prints, plus the label PDF in `label_pdf_base64`
 (there is no `label_file`). Errors are the same JSON as on standard error, `exit_code` included.
+With `dry_run=true`, `label_pdf_base64` holds a sample label of the real size, marked "SAMPLE LABEL - NOT A
+SHIPMENT" with your reference, so you can test your label handling (`label_portrait` applies to it too).
 
 **Go by `exit_code`, not the HTTP status**, to decide whether to retry ([Exit codes](#exit-codes-when-to-retry)).
 The status follows it: 0 → `200`, 2 → `400`, 3 → `502`, 4 → `409`, 5 → `500`. In particular a `500` with
