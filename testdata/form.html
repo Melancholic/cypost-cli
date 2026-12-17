@@ -1,0 +1,60 @@
+<!doctype html><meta charset="utf-8"><title>Stand-in for the ePost form (tests only)</title>
+<script src="/jquery.js"></script>
+<form id="CreateCustomsDeclaration" action="/OneTimeCustomer/CreateCustomsDeclaration" method="post"></form>
+<input type="hidden" id="hiddenBuildReportUrl" value="/ReportViewer/BuildReportURL">
+<script>
+// The same field IDs, widget calls and rules as the real page, without Kendo itself.
+const form = $("#CreateCustomsDeclaration"), val = {};
+const add = (h) => $(h).appendTo(form);
+window.showErrorNotification = () => {};
+let loading = false; window.areShipmentOptionsLoading = () => loading;
+const list = (a) => ({ data: () => a });
+const names = { 59: "Cyprus", 84: "Germany", 238: "United States of America (the)" };
+const countries = Array.from({ length: 250 }, (_, i) => ({ Value: String(i + 1), Text: names[i + 1] || "Country " + (i + 1) }));
+const widget = (id, kind, extra = {}, change = () => {}) => {
+  const e = add(`<input id="${id}" name="${id}">`);
+  e.data(kind, { value(v) { if (v === undefined) return val[id] ?? null; val[id] = v; e.val(v); }, trigger() { change(); }, ...extra });
+};
+const step = { i: 0 };
+add('<div id="customDeclarationWizard">').data("kendoWizard", { get currentStep() { return { options: { index: step.i } }; } });
+const post = (url) => $.ajax({ type: "POST", url });
+let options = [];
+const readOptions = () => { loading = true; return post("/options").then(() => {
+  const insured = val.CategoryRadioGroup === "21" && val.DestinationCountry === "84";
+  options = [{ ProductId: 51, OptionTitle: "Priority", OptionDescription: "A' Priority", OptionPrice: 4.77, IsSelected: true, SubOptions: [] },
+    { ProductId: 58, OptionTitle: "Recorded", OptionDescription: "Recorded Delivery", OptionPrice: 1.88, IsSelected: !!val.rec, SubOptions: [] }];
+  if (insured) options.push({ ProductId: 60, OptionTitle: "Insured", OptionDescription: "Insured", OptionPrice: 4, IsSelected: true, FromAmount: 0.01, ToAmount: 470.36, SubOptions: [] });
+  $("#optionBoxes").empty();
+  for (const o of options) $(`<input type="checkbox" id="checkbox_${o.ProductId}">`).prop("checked", o.IsSelected)
+    .on("click", () => { if (o.ProductId === 58) val.rec = !val.rec; readOptions(); }).appendTo("#optionBoxes");
+  loading = false;
+}); };
+add('<div id="optionBoxes">');
+add('<div id="shipmentOptionsList">').data("kendoListView", { dataItems: () => options });
+widget("DestinationCountry", "kendoDropDownList", { dataSource: list(countries) }, () => { val.NC_ADDRESSEE_COUNTRY_ID = val.DestinationCountry; post("/service"); });
+widget("ddlCountry", "kendoDropDownList", { dataSource: list(countries) });
+widget("NC_ADDRESSEE_COUNTRY_ID", "kendoDropDownList");
+widget("NatureTrnsctRadioGroup", "kendoRadioGroup"); widget("CategoryRadioGroup", "kendoRadioGroup", {}, readOptions); widget("LetterRadioGroup", "kendoRadioGroup");
+for (const [n, vs] of [["NatureTrnsctRadioGroup", ["NSALE", "NGIFT"]], ["CategoryRadioGroup", ["23", "1060150", "21", "24"]], ["LetterRadioGroup", ["1", "2", "3"]]])
+  for (const v of vs) add(`<input type="radio" name="${n}" value="${v}" ${v === "24" ? "disabled" : ""}>`);
+widget("DocsChbxGroup", "kendoCheckBoxGroup");
+for (const id of ["NC_MEASURED_GROSS_WEIGHT", "txtNumberOfUnits", "txtDeclaredValueAmount", "txtNetWeight", "InsuredValue"]) widget(id, "kendoNumericTextBox");
+widget("AC_SENDER_LOCALITY_CODE", "kendoComboBox", { dataSource: list(Array.from({ length: 200 }, (_, i) => ({ Value: String(1000 + i) }))), select() { return Number(val.AC_SENDER_LOCALITY_CODE) < 1200 ? 1 : -1; } });
+widget("AC_SENDER_POSTAL_ADDRESS_PREMISES1", "kendoComboBox", { dataSource: list([{ Value: "Ariadnis", Text: "Ariadnis" }, { Value: "Apollonos", Text: "Apollonos - 13" }]) });
+for (const p of ["AC_SENDER_", "AC_ADDRESSEE_"]) for (const f of ["FIRST_NAME", "LAST_NAME", "IDENTIFICATION_REFERENCE", "EMAIL1", "ADDITIONAL_DATA1", "TELEPHONE1", "LOCALITY_CODE", "LOCALITY_NAME", "LOCALITY_REGION", "POSTAL_ADDRESS_PREMISES1", "POSTAL_ADDRESS_PREMISES2", "POSTAL_ADDRESS_PREMISES3", "POSTAL_ADDRESS_PREMISES4"])
+  if (!document.getElementById(p + f)) add(`<input id="${p + f}" name="${p + f}">`);
+add('<textarea id="txtDescr"></textarea>'); add('<input id="AutoCompleteTariffHeading">');
+let pieces = 0;
+add('<div id="CustomsContentPiecesDetailsGrid">').data("kendoGrid", { dataSource: { total: () => pieces } });
+const button = (id, f) => add(`<button type="button" id="${id}">`).on("click", f);
+button("SearchHSCode", () => post("/hs").then(() => $("#AutoCompleteTariffHeading").val("392610")));
+button("AddContentItem", () => setTimeout(() => { pieces++; $("#AutoCompleteTariffHeading").val(""); }, 50));
+for (const id of ["ItemNextButton", "OptionsNextButton", "ContentPiecesNextButton", "SenderNextButton", "AddresseeNextButton"])
+  button(id, () => { step.i++; if (step.i === 5) post("/summary").then(() => { $("#summaryTotal").text("€6.65"); $("#summaryProductDescription").text("3 - Irregular (E)"); }); });
+add('<p id="summaryTotal">'); add('<p id="summaryProductDescription">');
+for (const id of ["DATA_CORRECTNESS", "DATA_DANGEROUS_PROHIBITED", "TERMS", "BL_ADD_ITEM_TO_CART"]) add(`<input type="checkbox" id="${id}" name="${id}" value="true">`);
+$.fn.valid = function () { return ["DATA_CORRECTNESS", "DATA_DANGEROUS_PROHIBITED", "TERMS"].every((i) => $("#" + i).prop("checked")); };
+$.fn.validate = () => ({ errorList: [] });
+add('<input type="submit" id="SaveCustomsDeclaration" value="Create">');
+form.on("submit", (e) => { e.preventDefault(); $.ajax({ url: form.attr("action"), type: "post", data: form.serialize() }); });
+</script>
