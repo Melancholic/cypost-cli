@@ -413,14 +413,25 @@ To build the image yourself: `docker build -t cypost .`
 The `/data` volume is the cypost folder: put `sender.json` in it (or include `sender` in the shipment), and keep it between
 runs so duplicates are still caught. Use `--label /data/label.pdf` to keep the label.
 
-To run the HTTP server in the container:
-
-```
-docker run -d -p 8080:8080 -v cypost-data:/data -e CYPOST_SERVER_TOKEN=change-me \
-  ghcr.io/melancholic/cypost-cli:1 server --host 0.0.0.0
-```
-
 The image turns off Chromium's own sandbox, which usually can't run inside a container. The browser only ever opens the ePost site.
+
+### The server image
+
+For the [HTTP server mode](#http-server-mode) there is a second image, `ghcr.io/melancholic/cypost-server`, with the
+same tags. It is the same program and browser, started as `cypost server` on port 8080 of all interfaces:
+
+```
+docker run -d --name cypost -p 127.0.0.1:8080:8080 -v cypost-data:/data \
+  --env-file ~/.config/cypost/server.env ghcr.io/melancholic/cypost-server:1
+```
+
+Configure it with the `CYPOST_*` variables from [Configuration](#configuration), and always set a token or a user and
+password (see there for how to make them): inside the container the server listens on every interface, so it can't
+tell who reaches it. `-p 127.0.0.1:8080:8080` publishes the port on this computer only; leave out `127.0.0.1:` to
+reach it from other machines, ideally through a reverse proxy with HTTPS. `docker stop` waits for a shipment being
+created to finish; give it time with `--stop-timeout 300` if one may be running.
+
+Build it yourself with `docker build --target server -t cypost-server .`.
 
 ## Development
 

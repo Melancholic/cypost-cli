@@ -25,7 +25,9 @@ Use [Conventional Commits](https://www.conventionalcommits.org): `<type>[(scope)
 - `.github/workflows/ci.yml` (job `test`: gofmt, `go generate` leaves no changes, vet, all tests, a build for every release target) runs on pull requests
   and pushes to `main`. The release workflow reuses it.
 - The "protect main" ruleset: no deletion, no force-push, changes through a PR, and `test` must pass.
-  Repository admins (the owner) may bypass it. If the job is renamed, update the ruleset's required check too.
+  A PR also needs one approval from a code owner (`.github/CODEOWNERS`: `@Melancholic`, for every file); approvals
+  are dismissed when new commits are pushed. Repository admins (the owner) may bypass it, which is how the owner
+  merges their own PRs: GitHub never lets an author approve their own PR. If the job is renamed, update the ruleset's required check too.
 
 ## Versions and releases
 
@@ -42,7 +44,8 @@ Use [Conventional Commits](https://www.conventionalcommits.org): `<type>[(scope)
   tests (`ci.yml`), creates the tag on the tested commit, publishes the GitHub release (binaries for linux/amd64,
   linux/arm64, darwin/amd64, darwin/arm64, windows/amd64, windows/arm64, `cypost-openapi.json` (the committed spec with the tag as its version)
   + `SHA256SUMS`, generated notes) and then pushes
-  `ghcr.io/melancholic/cypost-cli` for amd64 and arm64.
+  `ghcr.io/melancholic/cypost-cli` (Dockerfile target `cli`, the default) and `ghcr.io/melancholic/cypost-server`
+  (target `server`: the same image started as `cypost server --host 0.0.0.0`) for amd64 and arm64.
 - Fallback: an admin may push a `vX.Y.Z` tag by hand; the same workflow then checks that the tag is on `main` and
   matches the commits. Admin-only is enforced by that check in the workflow, not by a ruleset: GitHub doesn't let
   Actions bypass rulesets on a personal account.

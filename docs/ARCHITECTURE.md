@@ -20,8 +20,11 @@ Three requirements shape most of the design:
 ```mermaid
 flowchart LR
     caller["Caller<br/>(person or program)"] -->|"JSON / Markdown<br/>flags"| main
+    client["HTTP client"] -->|"POST /v1/shipments<br/>POST /v1/jobs"| server
     subgraph cypost
-        main["main.go<br/>commands, flags,<br/>exit codes"]
+        main["main.go<br/>commands, flags,<br/>parse + execute,<br/>exit codes"]
+        server["server.go<br/>auth, rate limit,<br/>jobs, OpenAPI"]
+        server --> main
         shipment["internal/shipment<br/>decode, split address,<br/>normalize, validate"]
         journal["internal/journal<br/>one file per reference"]
         epost["internal/epost<br/>Go + embedded JS"]
@@ -37,16 +40,20 @@ flowchart LR
     browser -->|HTTPS| site["ePost guest form"]
     journal --> disk[("CYPOST_HOME/created/")]
     main -->|"stdout: result JSON<br/>stderr: error JSON<br/>exit code"| caller
+    server -->|"JSON with exit_code,<br/>label as base64"| client
 ```
 
 cypost is a single Go binary with **no third-party Go dependencies**. That includes the WebSocket client, the PDF
-editing and the terminal detection, which are all written on top of the standard library. The only thing it needs
-outside itself is a Chromium-family browser.
+editing, the terminal detection, the HTTP server and the OpenAPI generator, which are all written on top of the
+standard library (job IDs use its `uuid` package, hence Go 1.27). The only thing it needs outside itself is a
+Chromium-family browser.
 
 | Package | Responsibility |
 |---|---|
 | `main.go`, `declare.go`, `term_*.go` | Commands, flags, sender defaults, declaration prompts, mapping errors to exit codes |
 | `server.go` | `cypost server`: the HTTP API, jobs, rate limit and authentication on top of the same `parse` and `execute` as the CLI |
+| `spec.go` | The route table (handlers plus their description) and the assembly of the OpenAPI document; `go generate` writes it to `docs/openapi.json` |
+| `internal/openapi` | Deriving JSON Schemas from Go types through their `json`, `doc`, `enum` and `required` tags |
 | `internal/shipment` | The input schema: strict JSON and Markdown decoding, address text splitting, normalization, validation, form codes, countries |
 | `internal/journal` | Duplicate protection and the record of created shipments |
 | `internal/epost` | Driving the form: the Go side builds a job and runs embedded JavaScript in the page |
@@ -235,12 +242,20 @@ sequenceDiagram
   label service, without Kendo itself. The tests check the exit-code contract, duplicate refusal, that the cart is
   never used, and that Create is pressed at most once. They never contact the post office, and they are skipped if
   no browser is found.
+- **Server tests** (`server_test.go`): without a browser, the rate-limit parser and window, authentication, and that
+  bad input is refused before it uses up the rate limit; with the stand-in form, a synchronous create with its
+  label, duplicate refusal (409), the rate limit (429), a job from queued to done, and a job whose outcome is
+  unknown (exit 5, never retried).
+- **The OpenAPI spec**: `TestOpenAPISpec` fails when `docs/openapi.json` differs from what the code generates, or
+  a `$ref` dangles; `TestServedSpec` checks that the server serves the same document with its version.
 - When `fill.js` starts relying on new page behaviour, the stand-in has to be extended to match.
 
 ## Build and release
 
-- Every pull request to `main` runs `.github/workflows/ci.yml` (gofmt, a check that `go generate` changes nothing, vet, all tests including the browser
-  tests, and a build for every release target). Its `test` job is a required check in the ruleset protecting `main`.
+- Every pull request to `main` runs `.github/workflows/ci.yml` (gofmt, a check that `go generate` changes
+  nothing, vet, all tests including the browser tests, and a build for every release target). Its `test` job is a
+  required check in the ruleset protecting `main`, which also requires one approval from a code owner
+  (`.github/CODEOWNERS`). Admins may bypass it, which is how the owner merges their own PRs.
 - Versions come only from git tags (`vX.Y.Z` on `main`). `main.version` is `dev` and is set at build time with
   `-ldflags "-X main.version=<tag>"`.
 - The commits decide the version (`scripts/next-version`): breaking → major (minor at `v0.x`), `feat` → minor,
@@ -248,12 +263,14 @@ sequenceDiagram
   CI reports the next version in every run's summary.
 - An admin releases with the "Run workflow" button of `.github/workflows/release.yml`. It checks that the person
   who started it is an admin, computes the version, runs all tests, tags the tested commit, publishes the release
-  with binaries for linux/amd64, linux/arm64, darwin/amd64, darwin/arm64, windows/amd64, windows/arm64, the OpenAPI spec
-  (`cypost-openapi.json`, version set to the tag) and `SHA256SUMS`, and then pushes a
-  multi-arch image to `ghcr.io/melancholic/cypost-cli`. A tag pushed by hand runs the same steps after checking
-  that it is on `main` and matches the commits.
+  with binaries for linux/amd64, linux/arm64, darwin/amd64, darwin/arm64, windows/amd64 and windows/arm64, the
+  OpenAPI spec (`cypost-openapi.json`, version set to the tag) and `SHA256SUMS`, and then pushes multi-arch images
+  to `ghcr.io/melancholic/cypost-cli` and `ghcr.io/melancholic/cypost-server`. A tag pushed by hand runs the same
+  steps after checking that it is on `main` and matches the commits.
 - The Docker image is Debian slim with `chromium-headless-shell` and `tini`. It runs as a non-root user, keeps
   `CYPOST_HOME` in a `/data` volume, and cross-compiles Go in the build stage instead of emulating it.
+  Its `server` target is the same image started as `cypost server --host 0.0.0.0` with port 8080 exposed;
+  the default target stays the command line.
 
 ## Decisions
 
@@ -261,13 +278,15 @@ sequenceDiagram
 |---|---|
 | Drive the public form in a real browser | There is no API. A real browser runs the site's own scripts and validation, so cypost stays close to manual use. |
 | No third-party Go dependencies | A small, auditable binary that is easy to build, and fewer supply-chain risks for a tool that handles personal data and money. |
-| Process first, optional HTTP server | Exit codes carry the retry contract, so the server reuses them in every error body rather than inventing its own. The "connection dropped mid-create" risk is handled by never cancelling a started run and by the async job API. Authentication is opt-in and the rate limit (5 a day) is on by default, both set through the environment. |
+| Command line and HTTP server share one contract | Exit codes carry the retry contract, so the server reuses them in every error body rather than inventing its own. The "connection dropped mid-create" risk is handled by never cancelling a started run and by the async job API. Authentication is opt-in and the rate limit (5 a day) is on by default, both set through the environment. |
 | A journal on disk, not a database | One file per reference with `O_EXCL` is atomic, works across processes and needs no setup. |
 | Strict input | A typo in a customs declaration must fail loudly. |
 | Keep address street lines whole | Splitting off house numbers and flats is guesswork across countries, and the form only requires the street. |
 | Never use the online cart | Payment happens at the counter, and the cart would change what gets created. Tests check this. |
 | Stop when the form picks a different HS code | If the first six digits differ from the given `hs_code`, cypost stops rather than declare something else. |
 | Incremental PDF update for the A4 label | Leaves the post office's PDF intact and needs no PDF library. |
+| Generate the OpenAPI spec with our own reflection code | Libraries (swag, huma) would add dependencies or their own hand-written annotations. One route table serves and documents each endpoint, tags on the Go types describe the fields, and the generated file is checked in so the API can be read and diffed. |
+| Go 1.27 | Its standard library has `uuid`, so job IDs need no hand-written generator. |
 
 ## Limits and risks
 
@@ -278,5 +297,9 @@ sequenceDiagram
 - **Address splitting is heuristic.** It works for common layouts (US, UK, much of Europe, Australia). Unusual
   formats are refused rather than guessed, and the caller can give fields instead.
 - **`--label-portrait` supports one PDF layout**, the one the post office produces today.
+- **Server state is in memory.** Jobs, their results and the rate-limit window are lost on restart (the journal is
+  not). The rate limit is one counter for the whole server, not per client.
+- **Server authentication is one shared secret** (a token and/or one user and password), with no lockout after
+  failed attempts, sent in clear text unless a reverse proxy adds HTTPS.
 - **Personal use only.** cypost is an unofficial client of a public form, meant for creating shipments one at a time
   (see the README's disclaimer).

@@ -7,7 +7,8 @@ COPY . .
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
     go build -trimpath -ldflags "-s -w -X main.version=$VERSION" -o /cypost .
 
-FROM debian:bookworm-slim
+# The command-line image: docker run ... cypost-cli create -f - < order.json
+FROM debian:bookworm-slim AS cli
 RUN apt-get update \
  && apt-get install -y --no-install-recommends chromium-headless-shell ca-certificates tini \
  && rm -rf /var/lib/apt/lists/* \
@@ -20,7 +21,14 @@ ENV CYPOST_HOME=/data \
     CYPOST_BROWSER=/usr/bin/chromium-headless-shell \
     CYPOST_BROWSER_FLAGS="--no-sandbox --disable-dev-shm-usage"
 VOLUME /data
-# Only used by "cypost server --host 0.0.0.0".
-EXPOSE 8080
 # tini reaps the browser's helper processes.
 ENTRYPOINT ["tini", "--", "cypost"]
+
+# The HTTP server image (docker build --target server): the same, started as "cypost server" on all interfaces.
+# Configure it with the CYPOST_* variables, at least CYPOST_SERVER_TOKEN or a user and password.
+FROM cli AS server
+EXPOSE 8080
+CMD ["server", "--host", "0.0.0.0", "--port", "8080"]
+
+# Without --target, the command-line image.
+FROM cli

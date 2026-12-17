@@ -132,6 +132,7 @@ jobs:
       - uses: docker/build-push-action@v6
         with:
           context: .
+          target: cli
           platforms: linux/amd64,linux/arm64
           push: true
           build-args: VERSION=${{ needs.prepare.outputs.tag }}
@@ -139,3 +140,26 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+      # The same image started as "cypost server", in its own package so that both have a meaningful latest.
+      - id: meta-server
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/cypost-server
+          tags: |
+            type=semver,pattern={{version}},value=${{ needs.prepare.outputs.tag }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ needs.prepare.outputs.tag }}
+            type=semver,pattern={{major}},value=${{ needs.prepare.outputs.tag }}
+          flavor: latest=auto
+          labels: |
+            org.opencontainers.image.title=cypost-server
+            org.opencontainers.image.description=HTTP API of cypost: register Cyprus Post shipments
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: server
+          platforms: linux/amd64,linux/arm64
+          push: true
+          build-args: VERSION=${{ needs.prepare.outputs.tag }}
+          tags: ${{ steps.meta-server.outputs.tags }}
+          labels: ${{ steps.meta-server.outputs.labels }}
+          cache-from: type=gha
