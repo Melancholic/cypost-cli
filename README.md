@@ -367,6 +367,36 @@ Without a user or a token, anyone who can reach the port can create shipments, a
 listens on anything but localhost. Basic auth and tokens travel in clear text over plain HTTP: put the server behind a
 reverse proxy with HTTPS if it is reachable from other machines.
 
+Failed logins are not limited, so use long random secrets rather than ones you make up. To generate them:
+
+```
+openssl rand -hex 32        # token: 64 hex characters (256 bits)
+openssl rand -base64 24     # password: 32 characters (192 bits)
+```
+
+Without OpenSSL, `python3 -c "import secrets; print(secrets.token_hex(32))"` works anywhere, and in PowerShell 7 on
+Windows `[Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))`. The user name is not a
+secret, but it must not contain `:`.
+
+Keep the secrets out of your shell history, for example in a file only you can read:
+
+```
+mkdir -p ~/.config/cypost
+(umask 077; cat > ~/.config/cypost/server.env <<EOF
+CYPOST_SERVER_TOKEN=$(openssl rand -hex 32)
+CYPOST_SERVER_USER=shop
+CYPOST_SERVER_PASSWORD=$(openssl rand -base64 24)
+EOF
+)
+
+set -a; . ~/.config/cypost/server.env; set +a
+cypost server
+curl -H "Authorization: Bearer $CYPOST_SERVER_TOKEN" http://127.0.0.1:8080/v1/jobs/<id>
+curl -u "shop:$CYPOST_SERVER_PASSWORD" http://127.0.0.1:8080/v1/jobs/<id>
+```
+
+With Docker, pass the same file with `--env-file ~/.config/cypost/server.env`.
+
 ## Running in Docker
 
 Every release is also published as an image for `linux/amd64` and `linux/arm64`:
