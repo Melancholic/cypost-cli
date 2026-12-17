@@ -30,13 +30,13 @@ jobs:
         env:
           TITLE: ${{ github.event.pull_request.title }}
         run: |
-          printf '%s' "$TITLE" > title.txt
-          .githooks/commit-msg title.txt
+          printf '%s' "$TITLE" > "$RUNNER_TEMP/title.txt"
+          .githooks/commit-msg "$RUNNER_TEMP/title.txt"
       - name: Next version
         run: |
-          next=$(scripts/next-version -v 2> explain.txt)
-          { echo "### Next release: \`$next\`"; echo; echo '```'; cat explain.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-          cat explain.txt; echo "next release: $next"
+          next=$(scripts/next-version -v 2> "$RUNNER_TEMP/explain.txt")
+          { echo "### Next release: \`$next\`"; echo; echo '```'; cat "$RUNNER_TEMP/explain.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          cat "$RUNNER_TEMP/explain.txt"; echo "next release: $next"
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod

@@ -7,8 +7,8 @@ Read this at the start of a session and update it before you finish. Last update
 
 - GitHub: `Melancholic/cypost-cli`, public. Only the initial commit is on `origin/main` (`LICENSE` + a header-only
   `README.md`).
-- All the work is committed on the local branch `initial-version`, 14 commits ahead of `main`, **not pushed**.
-  Nothing uncommitted. Next: push it and open a PR into `main`.
+- All the work is on the branch `initial-version`, pushed, with PR #1 into `main` open (2026-12-18). The first CI
+  run failed only because steps left `title.txt`/`explain.txt` in the checkout; they now write to `$RUNNER_TEMP`.
 - The remote uses HTTPS with a repo-local credential helper (`gh auth git-credential`); the SSH key is not on the account.
 - `dist/` holds old local Linux and Windows builds plus a stray Chrome `.deb` (151 MB). It is git-ignored and can
   be deleted: releases are built by the release workflow (see CLAUDE.md, "Versions and releases").
@@ -73,8 +73,8 @@ Read this at the start of a session and update it before you finish. Last update
 
 ## Open decisions and next steps
 
-- Next: push `initial-version`, open the PR into `main` (its title decides the
-  version: `feat` → minor), let CI run for the first time, merge with the admin bypass, then release when the user asks.
+- Next: get PR #1 green, merge it with the admin bypass (its title decides the version: `feat` → minor), then
+  release when the user asks.
 - Server mode: the rate limit is global, not per client; jobs and the rate-limit window live in memory only. The
   `Bearer` scheme is matched case-sensitively (offered to relax it). The server image has no `HEALTHCHECK` (no curl
   in the image); orchestrators can probe `/healthz` themselves.
