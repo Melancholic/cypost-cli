@@ -1,7 +1,7 @@
 # Status
 
 Handoff notes for the next session: what works, what is only partly verified, and what is still open.
-Read this at the start of a session and update it before you finish. Last updated: 2026-12-18.
+Read this at the start of a session and update it before you finish. Last updated: 2026-12-21.
 
 ## State of the repo
 
@@ -48,6 +48,8 @@ Read this at the start of a session and update it before you finish. Last update
   bodies keep `exit_code`; statuses follow it (2→400, 3→502, 4→409, 5→500). Started runs are never cancelled. Rate limit `CYPOST_RATE_LIMIT` (default 5/day, global, bad input is free),
   optional bearer token and/or basic auth, `CYPOST_SERVER_WORKERS`, `CYPOST_JOB_TTL`. The CLI also stops cleanly
   on SIGTERM now. README explains how to generate secrets and keep them in `~/.config/cypost/server.env`.
+- **Server log of created shipments** (2026-12-21): after each create the server logs the reference, barcode and
+  `label_url` (or `none (<label_error>)`), checked in `TestServerCreate`. Not yet seen against the live site.
 - **OpenAPI**: `GET /openapi.json`, generated from `routeTable()` (`spec.go`) and the Go types (`internal/openapi`,
   `doc`/`enum`/`required` tags). `go generate ./...` writes `docs/openapi.json`; `TestOpenAPISpec` and a CI step
   fail when it is stale. Releases attach it as `cypost-openapi.json` with the tag as its version.
