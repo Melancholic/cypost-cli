@@ -420,6 +420,7 @@ func (s *server) run(ctx context.Context, req *request, started func()) (int, an
 	switch c := res.(type) {
 	case *createResult:
 		c.LabelPDF = c.Label
+		s.logCreated(c)
 	case *dryRun:
 		c.LabelPDF = pdf.Sample(c.Reference)
 		if req.portrait {
@@ -429,6 +430,15 @@ func (s *server) run(ctx context.Context, req *request, started func()) (int, an
 		}
 	}
 	return http.StatusOK, res
+}
+
+// logCreated records where the label of a new shipment is, so it can be found again from the log.
+func (s *server) logCreated(c *createResult) {
+	label := c.LabelURL
+	if label == "" {
+		label = "none (" + c.LabelError + ")"
+	}
+	s.cfg.logf("created reference %q barcode %s label %s", c.Reference, c.Barcode, label)
 }
 
 func (s *server) createSync(w http.ResponseWriter, r *http.Request) {
