@@ -5,12 +5,14 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"flag"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -166,10 +168,23 @@ func strs(v any) []string {
 func TestServerCreate(t *testing.T) {
 	creates := site(t, created)
 	l, _ := parseRate("2/day")
-	hs, _ := api(t, serverConfig{limit: l})
+	var logged []string
+	var mu sync.Mutex
+	logf := func(format string, a ...any) {
+		mu.Lock()
+		logged = append(logged, fmt.Sprintf(format, a...))
+		mu.Unlock()
+	}
+	hs, _ := api(t, serverConfig{limit: l, logf: logf})
 	code, m, _ := call(t, "POST", hs.URL+"/v1/shipments?accept_declarations=true", orderJSON(t, "A-1"))
 	if code != 200 || m["barcode"] != "RR123456789CY" {
 		t.Fatal(code, m)
+	}
+	mu.Lock()
+	all := strings.Join(logged, "\n")
+	mu.Unlock()
+	if url, _ := m["label_url"].(string); url == "" || !strings.Contains(all, "barcode RR123456789CY label "+url) {
+		t.Fatalf("the label link must be logged: %q in\n%s", url, all)
 	}
 	if pdf, _ := m["label_pdf_base64"].(string); pdf != "JVBERi0xLjQgbGFiZWw=" {
 		t.Fatalf("label: %q", pdf)

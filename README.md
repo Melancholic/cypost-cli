@@ -284,7 +284,9 @@ cypost server --host 127.0.0.1 --port 8080
 | `--timeout` | `4m` | give up on one shipment after this long |
 
 It prints `{"listening": "http://127.0.0.1:8080", ...}` on standard output, and logs one line per request (method,
-path, status, duration; never the body) on standard error. On Ctrl+C or SIGTERM it stops taking requests and waits for
+path, status, duration; never the body) on standard error. Each shipment it creates adds one more line with its
+reference, tracking number and label link (`created reference "A-1" barcode RR123456789CY label https://…`), so a
+label can be found again after its job is gone. The link opens the label without a login, so keep the log private. On Ctrl+C or SIGTERM it stops taking requests and waits for
 the shipments being created to finish, because cutting one off after Create was pressed would leave its outcome unknown.
 
 ### Endpoints
